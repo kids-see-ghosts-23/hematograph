@@ -1,0 +1,351 @@
+/// What the app asks of the engine, over a socket in this user's state folder.
+namespace hematograph.engine
+
+/// Where the engine listens.
+pub struct Engine { pub socket: str }
+
+/// The engine that has its things in home.
+pub fn Engine.at(home: str) -> Engine { Engine { socket: "$home/.local/state/torr/torr.sock" } }
+
+@derive(Eq, Show)
+pub enum Trouble {
+    /// It does not run, or it hung up.
+    Away
+    /// It said no, and why in its own words.
+    Refused { status: u32, why: str }
+}
+
+@derive(Eq, std.Json)
+pub struct File { pub index: u32 = 0, pub name: str = "", pub rel_path: str = "", pub size: u64 = 0, pub is_video: bool = false }
+
+@derive(Copy, Eq, std.Json)
+pub struct Peers { pub live: u32 = 0, pub seeders: u32 = 0, pub seen: u32 = 0 }
+
+/// A torrent as the engine knows it.
+@derive(Eq, std.Json)
+pub struct Torrent {
+    pub info_hash: str = ""
+    pub name: str = ""
+    pub state: str = ""
+    pub error: Option<str> = .None
+    pub finished: bool = false
+    pub progress_pct: f64 = 0.0
+    pub downloaded_bytes: u64 = 0
+    pub total_bytes: u64 = 0
+    pub download_bps: u64 = 0
+    pub output_folder: Option<str> = .None
+    pub main_file: Option<u32> = .None
+    pub peers: Peers = Peers {}
+    pub files: Vec<File> = []
+}
+
+@derive(std.Json) priv struct Torrents { torrents: Vec<Torrent> = [] }
+@derive(std.Json) priv struct NewTorrent { source: str, stream_mode: bool, wait_ms: u64 }
+
+pub fn Engine.is_up(e: Engine) -> bool needs { Sockets, std.sys.Net } { (try e.ask("GET", "/api/v1/health", "")) is .Ok(_) }
+
+/// Begins to fetch a torrent for watching, or goes on with one that was paused, and waits up to wait_ms until it is known what is in it.
+pub fn Engine.add(e: Engine, source: hematograph.core.Source, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
+    let magnet = "magnet:?xt=urn:btih:${source.hash}"
+    for t in source.trackers { magnet.push("&tr=${query(t)}") }
+    let t = e.add_link(magnet, wait_ms)?
+    if t.state == "paused" { e.resume(t.info_hash)? }
+    t
+}
+
+/// The same for a magnet link, or for the whole path of a torrent file.
+pub fn Engine.add_link(e: Engine, link: str, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
+    decoded(e.ask("POST", "/api/v1/torrents", std.json.encode(NewTorrent { source: link.clone(), stream_mode: true, wait_ms }))?)?
+}
+
+/// The kinds of film that the relay knows how to hand on.
+priv const PLAYABLE: [str; 5] = [".mkv", ".mp4", ".m4v", ".webm", ".mov"]
+
+/// The file to watch: the largest that the relay can play, or else the largest video.
+pub fn Torrent.film(t: Torrent) -> Option<File> {
+    let best: Option<u64> = .None
+    let best_rank: (bool, u64) = (false, 0)
+    for i in 0..t.files.len() {
+        let f = t.files[i]
+        if !f.is_video { continue }
+        let name = std.text.lower(f.name)
+        let known = false
+        for end in PLAYABLE { if name.ends_with(end) { known = true } }
+        let rank = (known, f.size)
+        if best is .None || rank.0 && !best_rank.0 || (rank.0 == best_rank.0 && rank.1 > best_rank.1) {
+            best = .Some(i)
+            best_rank = rank
+        }
+    }
+    match best { .Some(i) => t.files.get_cloned(i), .None => .None }
+}
+
+pub fn Engine.torrent(e: Engine, hash: str) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } { decoded(e.ask("GET", "/api/v1/torrents/$hash", "")?)? }
+
+pub fn Engine.torrents(e: Engine) -> Vec<Torrent> needs { Sockets, std.sys.Net } fails { Trouble } {
+    let all: Torrents = decoded(e.ask("GET", "/api/v1/torrents", "")?)?
+    all.torrents
+}
+
+/// Stops fetching it. What was fetched stays, to go on with later.
+pub fn Engine.pause(e: Engine, hash: str) needs { Sockets, std.sys.Net } fails { Trouble } { let _ = e.ask("POST", "/api/v1/torrents/$hash/pause", "{}")? }
+
+/// Goes on fetching it after a pause.
+pub fn Engine.resume(e: Engine, hash: str) needs { Sockets, std.sys.Net } fails { Trouble } { let _ = e.ask("POST", "/api/v1/torrents/$hash/resume", "{}")? }
+
+/// Lets go of a torrent and of all that was fetched of it.
+pub fn Engine.drop(e: Engine, hash: str) needs { Sockets, std.sys.Net } fails { Trouble } { let _ = e.ask("DELETE", "/api/v1/torrents/$hash?delete_files=true", "")? }
+
+/// Asks it to end. Whether it was there to hear it.
+pub fn Engine.stop(e: Engine) -> bool needs { Sockets, std.sys.Net } { (try e.ask("POST", "/api/v1/shutdown", "{}")) is .Ok(_) }
+
+/// Bytes from to to of a file, which waits until they are here. Fewer come back at the end of the file.
+pub fn Engine.read(e: Engine, hash: str, file: u32, from: u64, to: u64) -> Vec<u8> needs { Sockets, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    e.read_while((hash.clone(), file), (from, to), { => true })?
+}
+
+/// The same, and it gives up when keep says they are not wanted any more.
+pub fn Engine.read_while(e: Engine, path: (str, u32), span: (u64, u64), keep: () -> bool) -> Vec<u8> needs { Sockets, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    let (from, to) = span
+    if to <= from { return [] }
+    let rest = std.bytes.Bytes.new()
+    let fd = e.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    say(fd, "GET /api/v1/torrents/${path.0}/stream/${path.1} HTTP/1.1\r\nHost: engine\r\nConnection: close\r\nRange: bytes=$from-${to - 1}\r\n\r\n")?
+    let .Some(head) = Head.read_while(fd, mut rest, keep) else { fail .Away }
+    if head.status() == 416 { return [] }
+    if head.status() != 206 && head.status() != 200 { fail .Refused { status: head.status(), why: "" } }
+    let want = std.num.min(head.length() ?? 0, to - from)
+    while rest.len() < want {
+        if !ready(fd, keep) { fail .Away }
+        let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut rest, std.num.min(want - rest.len(), 1024 * 1024))
+        if got is .Err(_) | .Ok(0) { fail .Away }
+    }
+    rest.truncate(want)
+    std.bytes.Bytes.into_vec(move rest)
+}
+
+/// Has the engine fetch the bytes in span of a file, a few megabytes at a time, for as long as keep says. They are not kept here.
+pub fn Engine.fetch_while(e: Engine, path: (str, u32), span: (u64, u64), keep: () -> bool) -> bool needs { Sockets, std.sys.Net, std.sys.Poll } {
+    let at = span.0
+    while at < span.1 {
+        let got: Option<Vec<u8>> = (try e.read_while(path, (at, std.num.min(at.saturating_add(FETCH_PIECE), span.1)), keep)).ok()
+        let .Some(bytes) = got else { return false }
+        if bytes.is_empty() { return false }
+        at += bytes.len()
+    }
+    true
+}
+
+priv const FETCH_PIECE: u64 = 4_000_000
+
+/// How an answer of the engine went on its way to the player.
+@derive(Copy, Eq, Show)
+pub enum Ending {
+    /// All of it went.
+    Whole
+    /// The engine ended before it had sent what it said it would.
+    EngineEnded
+    /// The player hung up first, as it does after a jump.
+    PlayerGone
+    /// Whoever asked stopped waiting.
+    Unwanted
+}
+
+/// What happened to one answer of the engine on its way to the player.
+@derive(Copy, Eq, Show)
+pub struct Passed {
+    pub status: u32 = 0
+    pub promised: u64 = 0
+    pub sent: u64 = 0
+    pub first_ms: u64 = 0
+    pub last_ms: u64 = 0
+    pub ending: Ending = .Whole
+    pub asked: u32 = 0
+}
+
+/// What an answer that is handed on does next.
+@derive(Copy, Eq, Show)
+pub enum Flow {
+    Go
+    /// Rests. The engine is asked again from where it was when the answer goes on.
+    Rest
+    /// Is not wanted any more.
+    Stop
+}
+
+@derive(Copy, Eq)
+priv enum Leg { Ended, Rested, Stopped }
+
+/// Hands a file on to to as it comes, answer and all. range is what the player asked for.
+pub fn Engine.pass_on(e: Engine, path: (str, u32), range: Option<str>, to: std.os.Fd, keep: u64 -> Flow) -> Passed needs { Sockets, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    let began = std.perf.now_ns()
+    let out = Passed {}
+    let got: u64 = 0
+    let span = one_range(range)
+    let leg = e.pass_leg(path, range, to, keep, mut out, mut got, (began, false, span is .Some(_)))?
+    while leg == .Rested {
+        let .Some((from, last)) = span else { break }
+        let flow = rest(to, keep, got)
+        if flow != .Go {
+            out.ending = if hung_up(to) { .PlayerGone } else { .Unwanted }
+            break
+        }
+        let at = from + out.sent
+        if last is .Some(end) && at > end { break }
+        let again = match last { .Some(end) => "bytes=$at-$end", .None => "bytes=$at-" }
+        let next: Result<Leg, Trouble> = try e.pass_leg(path, .Some(again), to, keep, mut out, mut got, (began, true, true))
+        leg = match next { .Ok(l) => l, .Err(_) => .Ended }
+    }
+    if out.ending == .Whole && out.sent < out.promised { out.ending = .EngineEnded }
+    out
+}
+
+priv fn rest(to: std.os.Fd, keep: u64 -> Flow, got: u64) -> Flow needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let f = keep(got)
+        if f != .Rest { return f }
+        if hung_up(to) { return .Stop }
+        let until = std.perf.now_ns() + 50_000_000
+        let _woke = ready(to, { => std.perf.now_ns() < until })
+    }
+}
+
+priv fn Engine.pass_leg(e: Engine, path: (str, u32), range: Option<str>, to: std.os.Fd, keep: u64 -> Flow, mut out: Passed, mut got: u64, how: (u64, bool, bool)) -> Leg needs { Sockets, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    let (began, again, may_rest) = how
+    let fd = e.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let part = match range { .Some(r) => "Range: $r\r\n", .None => "" }
+    say(fd, "GET /api/v1/torrents/${path.0}/stream/${path.1} HTTP/1.1\r\nHost: engine\r\nConnection: close\r\n$part\r\n")?
+    out.asked += 1
+    let chunk = std.bytes.Bytes.with_capacity(256 * 1024)
+    let head = std.bytes.Bytes.new()
+    let head_done = false
+    loop {
+        let f = keep(got)
+        if f == .Stop {
+            out.ending = .Unwanted
+            return .Stopped
+        }
+        let can_rest = may_rest && (again || head_done)
+        if f == .Rest && can_rest { return .Rested }
+        let until = std.perf.now_ns() + 100_000_000
+        if !ready(fd, { => std.perf.now_ns() < until && !hung_up(to) }) {
+            if hung_up(to) {
+                out.ending = .PlayerGone
+                return .Stopped
+            }
+            continue
+        }
+        chunk.clear()
+        let came: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut chunk, 256 * 1024)
+        if came is .Err(_) | .Ok(0) { return .Ended }
+        if got == 0 { out.first_ms = (std.perf.now_ns() - began) / 1_000_000 }
+        got += chunk.len()
+        let body: u64 = chunk.len()
+        if !head_done && head.len() < 32 * 1024 {
+            head.push_bytes(chunk)
+            let .Some(h) = take_head(mut head) else {
+                if again { continue }
+                if (try std.sys.Net.send(to, chunk)).is_err() {
+                    out.ending = .PlayerGone
+                    return .Stopped
+                }
+                continue
+            }
+            head_done = true
+            body = head.len()
+            if again {
+                if h.status() != 206 { return .Ended }
+                if (try std.sys.Net.send(to, head)).is_err() {
+                    out.ending = .PlayerGone
+                    return .Stopped
+                }
+                out.sent += body
+                out.last_ms = (std.perf.now_ns() - began) / 1_000_000
+                continue
+            }
+            out.status = h.status()
+            out.promised = h.length() ?? 0
+        } else if again && !head_done { continue }
+        if (try std.sys.Net.send(to, chunk)).is_err() {
+            out.ending = .PlayerGone
+            return .Stopped
+        }
+        out.sent += body
+        out.last_ms = (std.perf.now_ns() - began) / 1_000_000
+        if out.promised > 0 && out.sent >= out.promised { return .Ended }
+    }
+}
+
+/// Where a single range begins, and where it ends when it says: "bytes=500-" is 500 and nothing.
+priv fn one_range(range: Option<str>) -> Option<(u64, Option<u64>)> {
+    let .Some(r) = range else { return .None }
+    if !r.starts_with("bytes=") || r.contains(",") { return .None }
+    let rest: str = r[6..].clone()
+    let ends = rest.split("-")
+    if ends.len() != 2 { return .None }
+    let from: Option<u64> = try std.num.parse_u64(ends[0].trim())
+    let .Some(a) = from else { return .None }
+    let to: Option<u64> = if ends[1].trim().is_empty() { .None } else { try std.num.parse_u64(ends[1].trim()) }
+    .Some((a, to))
+}
+
+/// Has the engine fetch the piece at at of a file before others.
+pub fn Engine.remind(e: Engine, path: (str, u32), at: u64) needs { Sockets, std.sys.Net } {
+    let came: Result<std.os.Fd, Trouble> = try e.connect()
+    let .Ok(fd) = came else { return }
+    let _said = (try say(fd, "GET /api/v1/torrents/${path.0}/stream/${path.1} HTTP/1.1\r\nHost: engine\r\nConnection: close\r\nRange: bytes=$at-$at\r\n\r\n")).is_ok()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Engine.connect(e: Engine) -> std.os.Fd needs { Sockets, std.sys.Net } fails { Trouble } {
+    match move dial(e.socket) { .Some(fd) => fd, .None => fail .Away }
+}
+
+priv fn say(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { Trouble } { if (try std.sys.Net.send(fd, std.bytes.of_str(text))) is .Err(_) { fail .Away } }
+
+/// One question, and its whole answer.
+@derive(std.Json) priv struct Reason { message: str = "" }
+@derive(std.Json) priv struct NoWith { error: Reason = Reason {} }
+priv const LONGEST_REASON: u64 = 300
+
+/// Why the engine said no. Nothing when it said something else.
+priv fn reason_in(body: [u8]) -> str {
+    let said: Option<NoWith> = try std.json.decode<NoWith>(std.text.from_utf8_lossy(body))
+    let .Some(no) = said else { return "" }
+    let why = no.error.message.trim()
+    if why.len() <= LONGEST_REASON { why } else { why[..why.floor_char_boundary(LONGEST_REASON)].clone() }
+}
+
+priv fn Engine.ask(e: Engine, method: str, path: str, body: str) -> Vec<u8> needs { Sockets, std.sys.Net } fails { Trouble } {
+    let rest = std.bytes.Bytes.new()
+    let fd = e.connect()?
+    defer std.sys.Net.close_quiet(move fd)
+    let about = if body.is_empty() { "" } else { "Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n" }
+    say(fd, "$method $path HTTP/1.1\r\nHost: engine\r\nConnection: close\r\n$about\r\n$body")?
+    let .Some(head) = Head.read(fd, mut rest) else { fail .Away }
+    let want = head.length() ?? 0
+    while rest.len() < want {
+        let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut rest, 64 * 1024)
+        if got is .Err(_) | .Ok(0) { fail .Away }
+    }
+    if head.status() < 200 || head.status() > 299 { fail .Refused { status: head.status(), why: reason_in(rest) } }
+    std.bytes.Bytes.into_vec(move rest)
+}
+
+priv fn decoded<T: std.Json>(body: Vec<u8>) -> T fails { Trouble } {
+    let out: Option<T> = try std.json.decode<T>(std.text.from_utf8_lossy(body))
+    out ?? fail .Refused { status: 0, why: "" }
+}
+
+priv fn query(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,5 @@
+/// Hematograph: a late-night repertory cinema for Linux, in Blood.
+Workspace {
+    members: ["core", "stremio", "web", "player", "engine", "engine/host", "tools/probe", "app", "program"]
+    toolchain: "0.0.25"
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Hematograph
+GenericName=Media Library
+Comment=Search and play films and series
+Exec=hematograph
+Icon=hematograph
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=film;movie;series;cinema;stream;
+StartupWMClass=hematograph

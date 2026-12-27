@@ -1,0 +1,70 @@
+/// Preferences and configured Stremio add-ons. Everything has a sensible value from the start.
+namespace hematograph.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Look { Night, Paper }
+
+/// An add-on speaking Stremio's add-on protocol. `base` is the manifest root without /manifest.json.
+@derive(Eq, std.Json)
+pub struct Addon {
+    pub base: str
+    pub name: str = ""
+    pub enabled: bool = true
+    pub catalogs: bool = false
+    pub streams: bool = false
+    pub subtitles: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Settings {
+    pub version: u32 = 1
+    pub quality: Quality = .FullHD
+    /// Three-letter subtitle language, or empty for none.
+    pub subtitles: str = "eng"
+    /// Three-letter spoken language to prefer.
+    pub speech: str = "eng"
+    pub autoplay_next: bool = true
+    /// 0..1.
+    pub volume: f64 = 0.8
+    pub look: Look = .Night
+    /// Empty means the app's own cache directory.
+    pub download_dir: str = ""
+    /// Disk budget for torrent downloads, in GB.
+    pub disc_gb: u32 = 20
+    pub addons: Vec<Addon> = Addon.defaults()
+    /// Show a Skip button for intros and recaps when the title advertises them.
+    pub skip_intros: bool = true
+    /// How many seconds before the end the credits skip appears, when nothing more exact is known.
+    pub credits_hint_secs: u32 = 0
+}
+
+pub fn Addon.defaults() -> Vec<Addon> {
+    [
+        Addon { base: "https://v3-cinemeta.strem.io", name: "Cinemeta", catalogs: true }
+        Addon { base: "https://torrentio.strem.fun", name: "Torrentio", streams: true, enabled: true }
+        Addon { base: "https://caching.stremio.net/publicdomainmovies.now.sh", name: "Public Domain Movies", catalogs: true, streams: true }
+        Addon { base: "https://opensubtitles-v3.strem.io", name: "OpenSubtitles", subtitles: true }
+    ]
+}
+
+/// Normalizes what the person pasted: stremio:// link, with or without /manifest.json, trailing slash.
+pub fn Addon.clean_base(typed: str) -> Option<str> {
+    let t = typed.trim()
+    if t.starts_with("stremio://") { t = "https://${t[10..]}" }
+    let scheme: u64 = if t.starts_with("https://") { 8 } else if t.starts_with("http://") { 7 } else { return .None }
+    if t.ends_with("/manifest.json") { t = t[..t.len() - 14].clone() }
+    while t.len() > scheme && t.ends_with("/") { t = t[..t.len() - 1].clone() }
+    if t.len() <= scheme || t.contains(" ") { return .None }
+    .Some(t)
+}
+
+/// `base` is empty for the manifest root itself.
+pub fn Addon.manifest_url(a: Addon) -> str { "${a.base}/manifest.json" }
+
+pub fn Settings.addon_by_base(s: Settings, base: str) -> Option<u64> {
+    s.addons.find_index { a => a.base == base }
+}
+
+pub fn Settings.enabled_addons(s: Settings) -> Vec<Addon> {
+    s.addons.filter { a => a.enabled }
+}

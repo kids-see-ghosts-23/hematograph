@@ -1,0 +1,6 @@
+/// Stremio add-on protocol: addresses and parsers for manifests, catalogs, metadata, streams and subtitles.
+Package {
+    name: "hematograph.stremio"
+    caps: []
+    deps: [Dep { name: "hematograph.core" }]
+}

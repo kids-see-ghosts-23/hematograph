@@ -1,0 +1,5 @@
+/// Shared models: films, sources and their order, the library, and preferences. Pure data and rules.
+Package {
+    name: "hematograph.core"
+    caps: []
+}

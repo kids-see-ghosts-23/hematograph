@@ -1,0 +1,11 @@
+/// Command-line probe for the add-on protocol against live servers. Not part of the app.
+Package {
+    name: "hematograph.probe"
+    entry: "hematograph.probe.main"
+    deps: [
+        Dep { name: "hematograph.core" }
+        Dep { name: "hematograph.stremio" }
+        Dep { name: "hematograph.web", allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

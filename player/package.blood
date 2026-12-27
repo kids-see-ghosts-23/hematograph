@@ -1,0 +1,14 @@
+/// Film playback with libmpv: it reads and decodes the film, plays its sound, and paints each frame into memory for the window.
+Package {
+    name: "hematograph.player"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "mpv_create", "mpv_initialize", "mpv_terminate_destroy", "mpv_set_option_string", "mpv_set_property_string"
+            "mpv_get_property_string", "mpv_free", "mpv_command", "mpv_observe_property", "mpv_wait_event", "mpv_error_string"
+            "mpv_render_context_create", "mpv_render_context_update", "mpv_render_context_render", "mpv_render_context_report_swap"
+            "mpv_render_context_free", "strdup", "free", "memcpy"
+        ]
+        linux: Link { libs: ["mpv"] }
+    }
+}

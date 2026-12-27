@@ -1,0 +1,768 @@
+/// Hematograph — a quiet, YouTube-like film shelf.
+namespace hematograph
+
+@derive(Eq) pub enum Msg {
+    Search(str)
+    Submit
+    Home
+    OpenTitle(str)
+    OpenEpisode(str)
+    Season(u32)
+    SaveTitle(str)
+    PlaySource(u64)
+    Back
+    Library
+    Settings
+    SetQuality(hematograph.core.Quality)
+    ToggleSubtitles
+    ToggleAutoplay
+    ClearHistory
+}
+
+pub struct Prefs {
+    query: str = ""
+    results: Vec<hematograph.core.Title> = []
+    sources: Vec<hematograph.core.Source> = []
+    home_titles: Vec<hematograph.core.Title> = []
+    home_posters: Vec<Poster> = []
+    posters: Vec<Poster> = []
+    saved_posters: Vec<Poster> = []
+    history_posters: Vec<Poster> = []
+    library: hematograph.core.Library = hematograph.core.Library {}
+    settings: hematograph.core.Settings = hematograph.core.Settings {}
+    notice: str = ""
+    section: str = "HOME"
+    return_section: str = "HOME"
+    selected: Option<hematograph.core.Title> = .None
+    detail: Option<hematograph.core.Detail> = .None
+    selected_episode: Option<hematograph.core.Episode> = .None
+    season: u32 = 1
+    font_ready: bool = false
+    theme: ui.tokens.Theme = ui.tokens.Theme.Dark
+}
+
+pub struct Poster {
+    key: str = ""
+    pixels: Vec<u8> = []
+    width: u64 = 0
+    height: u64 = 0
+    id: ui.ImageId = ui.ImageId.none()
+}
+
+const JETBRAINS: str = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn mono(size: f32) -> ui.Font { ui.Font { size_pt: size, face: ui.FACE_USER, explicit_face: true, line_height: size * 1.35 } }
+fn sans(size: f32, face: u8) -> ui.Font { ui.Font { size_pt: size, face, explicit_face: false, line_height: size * 1.35 } }
+
+fn draw(s: Prefs, mut v: ui.View<Msg>) {
+    let dark = s.theme is .Dark
+    let bg = ink(if dark { 0x0F080A } else { 0xFBF5F0 })
+    let surface = ink(if dark { 0x0A0507 } else { 0xF3E9E2 })
+    let surface2 = ink(if dark { 0x1A1113 } else { 0xFEFCFA })
+    let hover = ink(if dark { 0x261B1C } else { 0xEFE4E0 })
+    let white = ink(if dark { 0xFFF1EA } else { 0x230B0F })
+    let soft = ink(if dark { 0xCBB0AA } else { 0x643F40 })
+    let dim = ink(if dark { 0x9C807B } else { 0x7D5C5A })
+    let pink = ink(if dark { 0xFF4057 } else { 0xC91631 })
+    let mint = ink(if dark { 0x7CCD8E } else { 0x206B38 })
+    let line = ink(if dark { 0x2C2021 } else { 0xE6D8D4 })
+
+    let root = v.style(ui.Style { bg: .Some(bg), color: .Some(white), font: sans(14.0, ui.FACE_REGULAR) })
+    let top = v.style(ui.Style { bg: .Some(surface), pad: ui.Insets.xy(22.0, 14.0) })
+    let sidebar = v.style(ui.Style { bg: .Some(surface), pad: ui.Insets.xy(18.0, 22.0) })
+    let card = v.style(ui.Style { bg: .Some(surface), radius: 10.0, pad: ui.Insets.xy(10.0, 10.0) })
+    let selected = v.style(ui.Style { bg: .Some(hover), radius: 8.0, pad: ui.Insets.xy(10.0, 10.0) })
+    let poster = v.style(ui.Style { radius: 10.0 })
+    let nav = v.style(ui.Style { color: .Some(soft), font: sans(14.0, ui.FACE_MEDIUM) })
+    let brand = v.style(ui.Style { color: .Some(pink), font: sans(13.0, ui.FACE_SEMIBOLD) })
+    let quiet = v.style(ui.Style { color: .Some(soft), font: mono(12.0) })
+    let muted = v.style(ui.Style { color: .Some(dim), font: mono(11.0) })
+    let label = v.style(ui.Style { color: .Some(dim), font: mono(10.0) })
+    let accent = v.style(ui.Style { color: .Some(pink), font: mono(12.0) })
+    let good = v.style(ui.Style { color: .Some(mint), font: mono(11.0) })
+    let h1 = v.style(ui.Style { color: .Some(white), font: sans(25.0, ui.FACE_SEMIBOLD) })
+    let h2 = v.style(ui.Style { color: .Some(white), font: sans(17.0, ui.FACE_SEMIBOLD) })
+    let input = v.style(ui.Style { bg: .Some(surface2), radius: 7.0, pad: ui.Insets.xy(14.0, 8.0), font: sans(13.0, ui.FACE_REGULAR) })
+
+    v.col("app", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 64.0 }, gap: 20.0, align: .Center, style: top }) { mut v =>
+            v.button_styled("brand", "HEMATOGRAPH", brand, Msg.Home)
+            v.field("search", "Search films and series", s.query, ui.FieldSpec { style: input }, { move text => Msg.Search(text) })
+            v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit)
+            v.button_styled("search-go", "SEARCH", selected, Msg.Submit)
+        }
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            v.col("side", ui.Box { w: .Fixed { pt: 190.0 }, h: .Fill, gap: 8.0, style: sidebar }) { mut v =>
+                v.text("menu-label", "MENU", label)
+                nav_button(mut v, "Home", s.section == "HOME" || s.section == "SEARCH", Msg.Home, selected, nav)
+                nav_button(mut v, "Library", s.section == "LIBRARY", Msg.Library, selected, nav)
+                nav_button(mut v, "Settings", s.section == "SETTINGS", Msg.Settings, selected, nav)
+                v.space()
+            }
+            v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(28.0, 24.0) }) { mut v =>
+                if s.section == "SOURCES" {
+                    source_page(s, mut v, card, selected, quiet, muted, label, accent, good, h1, h2)
+                } else if s.section == "SETTINGS" {
+                    settings_page(s, mut v, card, selected, quiet, muted, label, accent, good, h1, h2)
+                } else if s.section == "LIBRARY" {
+                    library_page(s, mut v, card, selected, quiet, muted, label, accent, h1, h2, poster)
+                } else if s.section == "SEARCH" {
+                    search_page(s, mut v, card, selected, quiet, muted, label, accent, h1, h2, poster)
+                } else {
+                    home_page(s, mut v, card, selected, quiet, muted, label, accent, good, h1, h2, poster)
+                }
+            }
+        }
+    }
+}
+
+fn nav_button(mut v: ui.View<Msg>, name: str, active: bool, move msg: Msg, selected: ui.StyleId, quiet: ui.StyleId) {
+    v.button_styled("nav-${name}", name, if active { selected } else { quiet }, move msg)
+}
+
+fn home_page(s: Prefs, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, good: ui.StyleId, h1: ui.StyleId, h2: ui.StyleId, poster: ui.StyleId) {
+    v.scroll("home-scroll", ui.Box { h: .Fill, gap: 18.0 }) { mut v =>
+        v.text("eyebrow", "DISCOVER", accent)
+        v.row("welcome", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            v.text("heading", "Good evening.", h1)
+            v.space()
+            if !s.notice.is_empty() { v.text("notice", s.notice, muted) }
+        }
+        let going = s.library.continue_watching()
+        if !going.is_empty() {
+            v.text("continue-label", "CONTINUE WATCHING", label)
+            v.row("continue-row", ui.Box { h: .Fixed { pt: 124.0 }, gap: 12.0 }) { mut v =>
+                let max = std.num.min(4u64, going.len())
+                for i in 0..max { continue_card(mut v, going[i].title, going[i].watch, i, s.history_posters, card, quiet, accent, poster) }
+            }
+        }
+        v.row("trending-head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("trending-label", "TRENDING NOW", h2)
+            v.space()
+            v.text("trending-count", "${s.home_titles.len()} TITLES", label)
+        }
+        if s.home_titles.is_empty() {
+            v.text("trending-empty", "No titles are available right now.", quiet)
+        } else {
+            movie_grid(mut v, s.home_titles, s.home_posters, 0, 4u64, card, selected, quiet, accent, poster)
+            if s.home_titles.len() > 4u64 { movie_grid(mut v, s.home_titles, s.home_posters, 4, 8u64, card, selected, quiet, accent, poster) }
+            if s.home_titles.len() > 8u64 { movie_grid(mut v, s.home_titles, s.home_posters, 8, 12u64, card, selected, quiet, accent, poster) }
+        }
+    }
+}
+
+fn search_page(s: Prefs, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, h1: ui.StyleId, h2: ui.StyleId, poster: ui.StyleId) {
+    v.scroll("search-scroll", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+        v.row("search-heading", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("heading", "Search results", h1)
+            v.space()
+            v.text("count", "${s.results.len()} TITLES", label)
+        }
+        if !s.notice.is_empty() { v.text("notice", s.notice, muted) }
+        if s.results.is_empty() {
+            v.text("empty", "Nothing found. Try another title.", quiet)
+        } else {
+            movie_grid(mut v, s.results, s.posters, 0, 4u64, card, selected, quiet, accent, poster)
+            if s.results.len() > 4u64 { movie_grid(mut v, s.results, s.posters, 4, 8u64, card, selected, quiet, accent, poster) }
+            if s.results.len() > 8u64 { movie_grid(mut v, s.results, s.posters, 8, 12u64, card, selected, quiet, accent, poster) }
+        }
+    }
+}
+
+fn movie_grid(mut v: ui.View<Msg>, titles: Vec<hematograph.core.Title>, posters: Vec<Poster>, start: u64, stop: u64, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, poster: ui.StyleId) {
+    let end = std.num.min(stop, titles.len())
+    if start >= end { return }
+    v.row("grid-${start}", ui.Box { h: .Fixed { pt: 350.0 }, gap: 16.0 }) { mut v =>
+        for i in start..end { movie_card(mut v, titles[i], posters, i, card, selected, quiet, accent, poster) }
+    }
+}
+
+fn movie_card(mut v: ui.View<Msg>, title: hematograph.core.Title, posters: Vec<Poster>, index: u64, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, poster: ui.StyleId) {
+    v.col_ix(index, ui.Box { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 340.0 }, gap: 8.0, style: card }) { mut v =>
+        v.on_click(Msg.OpenTitle(title.id.clone()))
+        let image = poster_id(posters, title.id)
+        if image is .Some(pid) { v.image_styled("poster", ui.Size { w: 170.0, h: 240.0 }, pid, poster) }
+        else { v.space() }
+        v.text("title", title.name, ui.StyleId.none())
+        v.text("meta", title.byline(), quiet)
+    }
+}
+
+fn continue_card(mut v: ui.View<Msg>, title: hematograph.core.Title, watch: hematograph.core.Watch, index: u64, posters: Vec<Poster>, card: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, poster: ui.StyleId) {
+    v.col_ix(index, ui.Box { w: .Fixed { pt: 210.0 }, h: .Fixed { pt: 112.0 }, gap: 7.0, style: card }) { mut v =>
+        v.on_click(Msg.OpenTitle(title.id.clone()))
+        v.row("continue-copy", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let image = poster_id(posters, title.id)
+            if image is .Some(pid) { v.image_styled("poster", ui.Size { w: 52.0, h: 76.0 }, pid, poster) }
+            v.col("continue-text", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("title", title.name, ui.StyleId.none())
+                v.text("time", "${watch.position.to_u64() / 60u64} min in", quiet)
+                v.text("resume", "RESUME  ›", accent)
+            }
+        }
+    }
+}
+
+fn library_page(s: Prefs, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, h1: ui.StyleId, h2: ui.StyleId, poster: ui.StyleId) {
+    v.scroll("library-scroll", ui.Box { h: .Fill, gap: 17.0 }) { mut v =>
+        v.text("eyebrow", "LIBRARY", accent)
+        v.row("library-heading", ui.Box { align: .Center }) { mut v =>
+            v.text("heading", "Your collection", h1)
+            v.space()
+            v.text("saved-count", "${s.library.saved_titles().len()} SAVED", label)
+        }
+        let going = s.library.continue_watching()
+        if !going.is_empty() {
+            v.text("continue-label", "CONTINUE WATCHING", label)
+            v.row("continue-row", ui.Box { h: .Fixed { pt: 124.0 }, gap: 12.0 }) { mut v =>
+                let max = std.num.min(4u64, going.len())
+                for i in 0..max { continue_card(mut v, going[i].title, going[i].watch, i, s.history_posters, card, quiet, accent, poster) }
+            }
+        }
+        let saved = s.library.saved_titles()
+        v.text("saved-label", "SAVED TITLES", h2)
+        if saved.is_empty() {
+            v.text("library-empty", "Your library is empty.\nSave a title from its source page.", quiet)
+        } else {
+            movie_grid(mut v, saved, s.saved_posters, 0, 4u64, card, selected, quiet, accent, poster)
+            if saved.len() > 4u64 { movie_grid(mut v, saved, s.saved_posters, 4, 8u64, card, selected, quiet, accent, poster) }
+            if saved.len() > 8u64 { movie_grid(mut v, saved, s.saved_posters, 8, 12u64, card, selected, quiet, accent, poster) }
+        }
+    }
+}
+
+fn settings_page(s: Prefs, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, good: ui.StyleId, h1: ui.StyleId, h2: ui.StyleId) {
+    v.scroll("settings-scroll", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.text("eyebrow", "SETTINGS", accent)
+        v.text("heading", "Make it yours.", h1)
+        v.text("intro", "Small choices, remembered on this device.", quiet)
+        setting_header(mut v, "PLAYBACK", label)
+        setting_row(mut v, "Quality", s.settings.quality.words(), "Preferred source quality", card, quiet, selected)
+        v.row("quality-buttons", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0 }) { mut v =>
+            v.button_styled("sd", "SD", if s.settings.quality == .SD { selected } else { card }, Msg.SetQuality(.SD))
+            v.button_styled("hd", "HD", if s.settings.quality == .HD { selected } else { card }, Msg.SetQuality(.HD))
+            v.button_styled("fhd", "FULL HD", if s.settings.quality == .FullHD { selected } else { card }, Msg.SetQuality(.FullHD))
+            v.button_styled("uhd", "4K", if s.settings.quality == .UltraHD { selected } else { card }, Msg.SetQuality(.UltraHD))
+        }
+        setting_row(mut v, "Subtitles", if s.settings.subtitles.is_empty() { "OFF" } else { "ON" }, "English subtitles when available", card, quiet, selected)
+        v.button_styled("subtitles", if s.settings.subtitles.is_empty() { "TURN ON SUBTITLES" } else { "TURN OFF SUBTITLES" }, card, Msg.ToggleSubtitles)
+        setting_row(mut v, "Autoplay next", if s.settings.autoplay_next { "ON" } else { "OFF" }, "Continue a series automatically", card, quiet, selected)
+        v.button_styled("autoplay", if s.settings.autoplay_next { "DISABLE AUTOPLAY" } else { "ENABLE AUTOPLAY" }, card, Msg.ToggleAutoplay)
+        setting_header(mut v, "SERVICES", label)
+        setting_row(mut v, "Torrentio", "CONNECTED", "Source discovery is enabled", card, good, selected)
+        setting_row(mut v, "Cinemeta", "CONNECTED", "Film metadata and artwork", card, good, selected)
+        setting_header(mut v, "DATA", label)
+        v.button_styled("clear-history", "CLEAR WATCH HISTORY", card, Msg.ClearHistory)
+        v.text("data-note", "Saved titles stay in your library.", muted)
+    }
+}
+
+fn setting_header(mut v: ui.View<Msg>, name: str, label: ui.StyleId) {
+    v.text("setting-${name}", name, label)
+}
+
+fn setting_row(mut v: ui.View<Msg>, name: str, value: str, detail: str, card: ui.StyleId, quiet: ui.StyleId, selected: ui.StyleId) {
+    v.row("setting-${name}", ui.Box { h: .Fixed { pt: 58.0 }, gap: 12.0, style: card }) { mut v =>
+        v.col("setting-copy", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("name", name, ui.StyleId.none())
+            v.text("detail", detail, quiet)
+        }
+        v.space()
+        v.text("value", value, selected)
+    }
+}
+
+fn source_page(s: Prefs, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, good: ui.StyleId, h1: ui.StyleId, h2: ui.StyleId) {
+    v.row("source-head", ui.Box { h: .Fixed { pt: 72.0 }, gap: 14.0, align: .Center }) { mut v =>
+        v.button_styled("back", "←", card, Msg.Back)
+        if s.selected is .Some(title) {
+            v.col("source-copy", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("title", title.name, h1)
+                v.text("meta", title.byline(), quiet)
+            }
+            v.space()
+            v.button_styled("save", if s.library.is_saved(title.id) { "SAVED" } else { "SAVE" }, selected, Msg.SaveTitle(title.id.clone()))
+        } else {
+            v.text("source-copy", "Choose a source", h1)
+        }
+    }
+    if !s.notice.is_empty() { v.text("source-notice", s.notice, muted) }
+    if s.selected is .Some(title) {
+        if title.kind is .Series {
+            if s.detail is .Some(detail) {
+                series_page_body(s, detail, mut v, card, selected, quiet, muted, label, accent, good, h2)
+            } else {
+                v.text("series-loading", "Loading seasons and episodes…", quiet)
+            }
+        } else {
+            v.text("source-label", "${s.sources.len()} SOURCES  /  TORRENTIO", label)
+            if s.sources.is_empty() {
+                v.text("source-empty", "Looking for playable prints…", quiet)
+            } else {
+                v.scroll("source-scroll", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+                    for i in 0..s.sources.len() { source_row(mut v, s.sources[i], i, card, selected, quiet, accent, good) }
+                }
+            }
+        }
+    }
+}
+
+fn series_page_body(s: Prefs, detail: hematograph.core.Detail, mut v: ui.View<Msg>, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, muted: ui.StyleId, label: ui.StyleId, accent: ui.StyleId, good: ui.StyleId, h2: ui.StyleId) {
+    let seasons = detail.seasons()
+    v.row("season-head", ui.Box { h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.text("season-label", "SEASON", label)
+        for season in seasons {
+            let name = if season == 0u32 { "SPECIALS" } else { "S${season}" }
+            v.button_styled("season-${season}", name, if s.season == season { selected } else { card }, Msg.Season(season))
+        }
+    }
+    v.row("series-body", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.col("episode-pane", ui.Box { w: .Fixed { pt: 330.0 }, h: .Fill, gap: 8.0, style: card }) { mut v =>
+            v.row("episode-heading", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("episodes-title", if s.season == 0u32 { "Specials" } else { "Season ${s.season}" }, h2)
+                v.space()
+                let rows = detail.season_rows(s.season)
+                v.text("episode-count", "${rows.len()} EPS", label)
+            }
+            v.scroll("episode-scroll", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                let rows = detail.season_rows(s.season)
+                if rows.is_empty() {
+                    v.text("no-episodes", "No aired episodes in this season.", quiet)
+                } else {
+                    for row in rows {
+                        let episode = detail.episodes[row]
+                        let active = if episode_is_selected(s, episode.id) { selected } else { card }
+                        v.button_styled("episode-${episode.id}", "${episode.tag()}   ${episode.name}", active, Msg.OpenEpisode(episode.id.clone()))
+                    }
+                }
+            }
+        }
+        v.col("torrent-pane", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.selected_episode is .Some(episode) {
+                v.row("torrent-heading", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.col("episode-copy", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("episode-title", episode.tag(), h2)
+                        v.text("episode-name", episode.name, quiet)
+                    }
+                    v.space()
+                    v.text("torrent-count", "${s.sources.len()} SOURCES", label)
+                }
+                if s.sources.is_empty() {
+                    v.text("torrent-empty", "Finding Torrentio prints for this episode…", quiet)
+                } else {
+                    v.scroll("episode-source-scroll", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                        for i in 0..s.sources.len() { source_row(mut v, s.sources[i], i, card, selected, quiet, accent, good) }
+                    }
+                }
+            } else {
+                v.col("choose-episode", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(24.0, 24.0), style: card }) { mut v =>
+                    v.text("choose-kicker", "READY WHEN YOU ARE", accent)
+                    v.text("choose-title", "Choose an episode", h2)
+                    v.text("choose-copy", "Select an episode on the left to load its Torrentio sources.", quiet)
+                }
+            }
+        }
+    }
+}
+
+fn episode_is_selected(s: Prefs, id: str) -> bool {
+    if s.selected_episode is .Some(episode) { episode.id == id } else { false }
+}
+
+fn source_row(mut v: ui.View<Msg>, source: hematograph.core.Source, index: u64, card: ui.StyleId, selected: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, good: ui.StyleId) {
+    v.row_ix(index, ui.Box { h: .Fixed { pt: 82.0 }, gap: 14.0, style: card }) { mut v =>
+        v.col("kind", ui.Box { w: .Fixed { pt: 92.0 }, gap: 4.0 }) { mut v =>
+            v.text("type", if source.is_torrent() { "TORRENT" } else { "DIRECT" }, accent)
+            match source.seeders {
+                .Some(n) => v.text("seeds", "● ${n}", good)
+                .None => v.text("seeds", "—", quiet)
+            }
+        }
+        v.col("source-copy", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("name", source.name, ui.StyleId.none())
+            v.text("meta", source.line(), quiet)
+        }
+        v.space()
+        v.button_styled("play", "PLAY", selected, Msg.PlaySource(index))
+    }
+}
+
+fn poster_id(posters: Vec<Poster>, key: str) -> Option<ui.ImageId> {
+    for poster in posters { if poster.key == key && !poster.id.is_none() { return .Some(poster.id) } }
+    .None
+}
+
+fn trending_live() -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
+    let all: Vec<hematograph.core.Title> = []
+    for kind in [hematograph.core.Kind.Movie, hematograph.core.Kind.Series] {
+        let list = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top" }
+        let url = hematograph.stremio.catalog_url(list, hematograph.stremio.CatalogQuery {})
+        let reply = hematograph.web.get(url, 8 * 1024 * 1024, 25) catch { _ => continue }
+        let found = hematograph.stremio.parse_catalog(reply.body) catch { _ => continue }
+        for title in move found { if all.len() < 12u64 { all.push(title) } }
+    }
+    all
+}
+
+fn search_live(query: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
+    let all: Vec<hematograph.core.Title> = []
+    for kind in [hematograph.core.Kind.Movie, hematograph.core.Kind.Series] {
+        let list = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top", searches: true }
+        let url = hematograph.stremio.catalog_url(list, hematograph.stremio.CatalogQuery { search: query.clone() })
+        let reply = hematograph.web.get(url, 8 * 1024 * 1024, 25) catch { _ => continue }
+        let found = hematograph.stremio.parse_catalog(reply.body) catch { _ => continue }
+        for title in move found { all.push(title) }
+    }
+    all
+}
+
+fn poster_live(title: hematograph.core.Title) -> Poster needs { hematograph.web.Curl } {
+    if title.poster.is_empty() { return Poster {} }
+    let reply = hematograph.web.get(title.poster, 4 * 1024 * 1024, 15) catch { _ => return Poster {} }
+    let decoded = image.decode(reply.body, image.Caps { max_pixels: 1_000_000 }) catch { _ => return Poster {} }
+    let scaled = if decoded.w > 180u32 {
+        let h = std.num.max((decoded.h.to_u64() * 180u64 / decoded.w.to_u64()).to_u32(), 1u32)
+        image.resample(decoded, 180u32, h, .Lanczos) catch { _ => return Poster {} }
+    } else { decoded }
+    Poster { key: title.id.clone(), pixels: scaled.pixels, width: scaled.w.to_u64(), height: scaled.h.to_u64() }
+}
+
+fn posters_live(titles: Vec<hematograph.core.Title>) -> Vec<Poster> needs { hematograph.web.Curl } {
+    let out: Vec<Poster> = []
+    for i in 0..std.num.min(titles.len(), 12u64) { out.push(poster_live(titles[i])) }
+    out
+}
+
+fn library_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    "${home}/.local/share/hematograph/library.json"
+}
+
+fn load_library() -> hematograph.core.Library needs { std.sys.Env, std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(library_path(), 4 * 1024 * 1024) catch { _ => return hematograph.core.Library {} }
+    let decoded: Option<hematograph.core.Library> = try std.json.decode<hematograph.core.Library>(std.text.from_utf8_lossy(bytes))
+    decoded ?? hematograph.core.Library {}
+}
+
+fn save_library(library: hematograph.core.Library) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let folder = "${home}/.local/share/hematograph"
+    let _ = std.sys.Fs.make_dir_all(folder) catch { _ => return }
+    let _ = std.sys.Fs.write_atomic(library_path(), std.bytes.of_str(std.json.encode(library))) catch { _ => return }
+}
+
+fn sources_live(title: hematograph.core.Title) -> Vec<hematograph.core.Source> needs { hematograph.web.Curl } {
+    let url = hematograph.stremio.stream_url("https://torrentio.strem.fun", title.kind, title.id)
+    let reply = hematograph.web.get(url, 12 * 1024 * 1024, 30) catch { _ => return [] }
+    hematograph.stremio.parse_streams("Torrentio", reply.body) catch { _ => [] }
+}
+
+fn detail_live(title: hematograph.core.Title) -> Option<hematograph.core.Detail> needs { hematograph.web.Curl } {
+    let url = hematograph.stremio.meta_url("https://v3-cinemeta.strem.io", title.kind, title.id)
+    let reply = hematograph.web.get(url, 8 * 1024 * 1024, 25) catch { _ => return .None }
+    (try hematograph.stremio.parse_meta(reply.body)).ok()
+}
+
+fn sources_live_video(kind: hematograph.core.Kind, video: str) -> Vec<hematograph.core.Source> needs { hematograph.web.Curl } {
+    let url = hematograph.stremio.stream_url("https://torrentio.strem.fun", kind, video)
+    let reply = hematograph.web.get(url, 12 * 1024 * 1024, 30) catch { _ => return [] }
+    hematograph.stremio.parse_streams("Torrentio", reply.body) catch { _ => [] }
+}
+
+fn play_direct(url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { program: "mpv", args: ["--force-window=yes", url.clone()], cwd: "", stdout: .Null, stderr: .Null, timeout_ns: 0u64 }
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(err) => { let std.sys.IoDetachError { child: ch, error: _ } = move err; std.sys.IoChild.abort(move ch); false }
+    }
+}
+
+fn play_torrent(source: hematograph.core.Source) -> str needs { hematograph.engine.Sockets, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let engine = hematograph.engine.Engine.at("${home}/.local/share/hematograph/engine")
+    let added = hematograph.engine.Engine.add(engine, source, 30_000u64) catch { _ => return "Torrentio could not start this print." }
+    let torrent = added
+    let film: Option<hematograph.engine.File> = .None
+    for _ in 0..30u64 {
+        if torrent.film() is .Some(f) { film = .Some(f); break }
+        torrent = hematograph.engine.Engine.torrent(engine, torrent.info_hash) catch { _ => torrent }
+    }
+    let picked = film ?? return "Torrentio is still resolving this print. Try PLAY again in a moment."
+    let url = "http://127.0.0.1:7878/api/v1/torrents/${torrent.info_hash}/stream/${picked.index}"
+    if play_direct(url) { "Playing Torrentio print in mpv." } else { "Could not launch mpv." }
+}
+
+fn settings_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    "${home}/.local/share/hematograph/settings.json"
+}
+
+fn load_settings() -> hematograph.core.Settings needs { std.sys.Env, std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(settings_path(), 4 * 1024 * 1024) catch { _ => return hematograph.core.Settings {} }
+    let decoded: Option<hematograph.core.Settings> = try std.json.decode<hematograph.core.Settings>(std.text.from_utf8_lossy(bytes))
+    decoded ?? hematograph.core.Settings {}
+}
+
+fn save_settings(settings: hematograph.core.Settings) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let folder = "${home}/.local/share/hematograph"
+    let _ = std.sys.Fs.make_dir_all(folder) catch { _ => return }
+    let _ = std.sys.Fs.write_atomic(settings_path(), std.bytes.of_str(std.json.encode(settings))) catch { _ => return }
+}
+
+fn find_title(s: Prefs, id: str) -> Option<hematograph.core.Title> {
+    for title in s.home_titles { if title.id == id { return .Some(title.clone()) } }
+    for title in s.results { if title.id == id { return .Some(title.clone()) } }
+    for entry in s.library.entries { if entry.title.id == id { return .Some(entry.title.clone()) } }
+    .None
+}
+
+fn going_titles(library: hematograph.core.Library) -> Vec<hematograph.core.Title> {
+    let titles: Vec<hematograph.core.Title> = []
+    for going in library.continue_watching() { titles.push(going.title.clone()) }
+    titles
+}
+
+fn on(mut s: Prefs, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { hematograph.web.Curl, std.sys.Process, hematograph.engine.Sockets, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    match move msg {
+        Msg.Search(text) => {
+            s.query = text
+            if s.section != "SOURCES" { s.section = "HOME" }
+        }
+        Msg.Submit => {
+            if s.query.trim().is_empty() {
+                s.notice = "Type a title first."
+                s.section = "HOME"
+            } else {
+                s.notice = "Searching Cinemeta…"
+                s.results = search_live(s.query.clone())
+                s.posters = posters_live(s.results)
+                s.section = "SEARCH"
+                s.notice = if s.results.is_empty() { "No titles found." } else { "Select a title to open sources." }
+            }
+        }
+        Msg.Home => {
+            s.section = "HOME"
+            s.query = ""
+            s.sources = []
+            s.results = []
+            s.notice = ""
+            s.selected = .None
+        }
+        Msg.Library => {
+            s.section = "LIBRARY"
+            s.query = ""
+            s.sources = []
+            s.results = []
+            s.notice = ""
+            s.selected = .None
+        }
+        Msg.Settings => {
+            s.section = "SETTINGS"
+            s.sources = []
+            s.notice = ""
+            s.selected = .None
+        }
+        Msg.OpenTitle(id) => {
+            let .Some(title) = find_title(s, id) else {
+                s.notice = "That title is no longer available."
+                return
+            }
+            s.return_section = s.section.clone()
+            s.selected = .Some(title.clone())
+            s.detail = .None
+            s.selected_episode = .None
+            s.sources = []
+            s.section = "SOURCES"
+            if title.kind is .Series {
+                s.notice = "Loading seasons and episodes…"
+                let loaded = detail_live(title)
+                if loaded is .Some(detail) {
+                    let seasons = detail.seasons()
+                    if !seasons.is_empty() { s.season = seasons[0] }
+                    s.detail = .Some(detail)
+                    s.notice = "Select an episode to find its Torrentio prints."
+                } else {
+                    s.notice = "Could not load the episode list for this series."
+                }
+            } else {
+                s.notice = "Finding Torrentio prints…"
+                s.sources = sources_live(title)
+                s.notice = if s.sources.is_empty() { "No playable prints found for this title." } else { "Choose a print to play." }
+            }
+        }
+        Msg.Season(season) => {
+            s.season = season
+            s.selected_episode = .None
+            s.sources = []
+            s.notice = "Select an episode to find its Torrentio prints."
+        }
+        Msg.OpenEpisode(id) => {
+            let .Some(detail) = s.detail.clone() else { return }
+            let .Some(title) = s.selected.clone() else { return }
+            let .Some(index) = detail.find_episode(id) else { return }
+            let episode = detail.episodes[index].clone()
+            s.season = episode.season
+            s.selected_episode = .Some(episode.clone())
+            s.notice = "Finding Torrentio prints for ${episode.tag()}…"
+            s.sources = sources_live_video(title.kind, episode.id.clone())
+            s.notice = if s.sources.is_empty() { "No playable prints found for this episode." } else { "Choose a print to play." }
+        }
+        Msg.SaveTitle(id) => {
+            let .Some(title) = find_title(s, id) else { return }
+            let saved = s.library.toggle_saved(title, std.time.wall_ns() / 1_000_000_000)
+            save_library(s.library.clone())
+            let saved_titles = s.library.saved_titles()
+            s.saved_posters = posters_live(saved_titles)
+            s.notice = if saved { "Saved to your library." } else { "Removed from your library." }
+        }
+        Msg.PlaySource(id) => {
+            if id < s.sources.len() {
+                let source = s.sources[id].clone()
+                if source.url.is_empty() { s.notice = play_torrent(source) }
+                else if play_direct(source.url) { s.notice = "Playing in mpv." } else { s.notice = "Could not launch mpv." }
+                if s.selected.clone() is .Some(title) {
+                    let video = title.id.clone()
+                    let label = ""
+                    if s.selected_episode.clone() is .Some(episode) {
+                        video = episode.id.clone()
+                        label = episode.tag()
+                    }
+                    s.library.note(title, hematograph.core.Watch {
+                        video
+                        label
+                        position: 60.0
+                        at: std.time.wall_ns() / 1_000_000_000
+                        source: source.key()
+                    })
+                    save_library(s.library.clone())
+                    s.history_posters = posters_live(going_titles(s.library))
+                }
+            }
+        }
+        Msg.Back => {
+            s.sources = []
+            s.section = s.return_section.clone()
+            s.notice = ""
+            s.selected = .None
+            s.detail = .None
+            s.selected_episode = .None
+        }
+        Msg.SetQuality(q) => {
+            s.settings.quality = q
+            save_settings(s.settings.clone())
+            s.notice = "Playback preference saved."
+        }
+        Msg.ToggleSubtitles => {
+            s.settings.subtitles = if s.settings.subtitles.is_empty() { "eng" } else { "" }
+            save_settings(s.settings.clone())
+            s.notice = "Subtitle preference saved."
+        }
+        Msg.ToggleAutoplay => {
+            s.settings.autoplay_next = !s.settings.autoplay_next
+            save_settings(s.settings.clone())
+            s.notice = "Autoplay preference saved."
+        }
+        Msg.ClearHistory => {
+            s.library.clear_history()
+            save_library(s.library.clone())
+            s.history_posters = []
+            s.notice = "Watch history cleared. Saved titles remain."
+        }
+    }
+}
+
+@derive(Copy, Eq)
+enum Win { Main }
+
+/// Follow the desktop appearance preference instead of forcing Hematograph into dark mode.
+/// GNOME/Omarchy exposes this through the same setting used by GTK applications.
+fn system_theme() -> ui.tokens.Theme needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "gsettings"
+        args: ["get", "org.gnome.desktop.interface", "color-scheme"]
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Null
+        timeout_ns: 2_000_000_000u64
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return .Dark }
+    if out.stdout.contains("prefer-light") { return .Light }
+    if out.stdout.contains("prefer-dark") { return .Dark }
+
+    // Older desktops may report `default` for color-scheme while their GTK theme
+    // still carries the light/dark choice.
+    let gtk = std.sys.Command {
+        program: "gsettings"
+        args: ["get", "org.gnome.desktop.interface", "gtk-theme"]
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Null
+        timeout_ns: 2_000_000_000u64
+    }
+    let gtk_out = try { std.sys.Process.run_status(gtk)? } catch { _ => return .Dark }
+    if gtk_out.stdout.contains("light") && !gtk_out.stdout.contains("dark") { .Light } else { .Dark }
+}
+
+pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.sys.Process, hematograph.engine.Sockets, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let theme = system_theme()
+    let library = load_library()
+    let settings = load_settings()
+    let home_titles = trending_live()
+    let home_posters = posters_live(home_titles)
+    let saved_titles = library.saved_titles()
+    let saved_posters = posters_live(saved_titles)
+    let history_posters = posters_live(going_titles(library))
+    let state = Prefs { library, settings, home_titles, home_posters, saved_posters, history_posters, theme }
+    while r.next(mut state,
+        { _s, mut sh => sh.window_with(Win.Main, "Hematograph", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: 1120.0, h: 720.0 } }
+            theme
+        }) },
+        { _id, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
+    ) {
+        r.with_window(Win.Main) { mut w =>
+            if !state.font_ready { let _ = w.font(ui.FACE_USER, JETBRAINS, 0u8); state.font_ready = true }
+            for i in 0..state.posters.len() {
+                if state.posters[i].id.is_none() && !state.posters[i].pixels.is_empty() {
+                    state.posters[i].id = w.upload_image(state.posters[i].pixels, state.posters[i].width, state.posters[i].height)
+                    state.posters[i].pixels = []
+                }
+            }
+            for i in 0..state.home_posters.len() {
+                if state.home_posters[i].id.is_none() && !state.home_posters[i].pixels.is_empty() {
+                    state.home_posters[i].id = w.upload_image(state.home_posters[i].pixels, state.home_posters[i].width, state.home_posters[i].height)
+                    state.home_posters[i].pixels = []
+                }
+            }
+            for i in 0..state.saved_posters.len() {
+                if state.saved_posters[i].id.is_none() && !state.saved_posters[i].pixels.is_empty() {
+                    state.saved_posters[i].id = w.upload_image(state.saved_posters[i].pixels, state.saved_posters[i].width, state.saved_posters[i].height)
+                    state.saved_posters[i].pixels = []
+                }
+            }
+            for i in 0..state.history_posters.len() {
+                if state.history_posters[i].id.is_none() && !state.history_posters[i].pixels.is_empty() {
+                    state.history_posters[i].id = w.upload_image(state.history_posters[i].pixels, state.history_posters[i].width, state.history_posters[i].height)
+                    state.history_posters[i].pixels = []
+                }
+            }
+        }
+        r.invalidate_all()
+    }
+    0
+}
+
+
+
+
+
+
+
+

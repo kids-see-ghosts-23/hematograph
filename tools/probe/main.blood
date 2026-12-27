@@ -1,0 +1,105 @@
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+/// Live checks: hematograph-probe manifest <base|url> | search <query> | meta <kind> <id> | streams <kind> <id> | subs <kind> <id>
+namespace hematograph.probe
+
+priv const CINEMETA: str = "https://v3-cinemeta.strem.io"
+priv const TORRENTIO: str = "https://torrentio.strem.fun"
+priv const PUBLIC_DOMAIN: str = "https://caching.stremio.net/publicdomainmovies.now.sh"
+priv const OPENSUB: str = "https://opensubtitles-v3.strem.io"
+
+fn fetch(url: str) -> Vec<u8> needs { hematograph.web.Curl } fails { hematograph.web.FetchError } {
+    let r = hematograph.web.get(url, 8 * 1024 * 1024, 25)?
+    r.body
+}
+
+fn check_manifest(arg: str) -> u8 needs { std.sys.Stdio, hematograph.web.Curl } {
+    let base = hematograph.core.Addon.clean_base(arg) ?? (arg.trim()[..arg.trim().len()].clone())
+    let url = if base.ends_with(".json") { base.clone() } else { hematograph.stremio.manifest_url(base) }
+    let body = fetch(url) catch { e => { std.sys.Stdio.eprintln("fetch failed: ${e}"); return 1 } }
+    let m = hematograph.stremio.parse_manifest(base, body) catch { e => { std.sys.Stdio.eprintln("parse failed: ${e}"); return 1 } }
+    say("addon: ${m.addon.name} streams=${m.addon.streams} catalogs=${m.addon.catalogs} subs=${m.addon.subtitles} lists=${m.lists.len()}")
+    for l in m.lists {
+        let label = l.name.clone()
+        say("  list ${l.kind.slug()}/${l.id} name=${label} search=${l.searches} genres=${l.genres.len()}")
+    }
+    0
+}
+
+fn check_search(query: str) -> u8 needs { std.sys.Stdio, hematograph.web.Curl } {
+    for kind in [hematograph.core.Kind.Movie, hematograph.core.Kind.Series] {
+        let list = hematograph.stremio.Shown { base: CINEMETA, kind, id: "top", name: "Top", searches: true }
+        let url = hematograph.stremio.catalog_url(list, hematograph.stremio.CatalogQuery { search: query.clone() })
+        say("GET ${url}")
+        let body = fetch(url) catch { e => { std.sys.Stdio.eprintln("fetch failed: ${e}"); continue } }
+        let titles = hematograph.stremio.parse_catalog(body) catch { e => { std.sys.Stdio.eprintln("parse failed: ${e}"); continue } }
+        say("  ${titles.len()} results")
+        for t in titles.slice(0, std.num.min(titles.len(), 8)) {
+            say("  ${t.id} | ${t.name} | ${t.year} | ★${t.rating_words()} | ${t.poster}")
+        }
+    }
+    0
+}
+
+fn check_meta(kindword: str, id: str) -> u8 needs { std.sys.Stdio, hematograph.web.Curl } {
+    let kind = hematograph.core.Kind.from_slug(kindword) ?? .Movie
+    let url = hematograph.stremio.meta_url(CINEMETA, kind, id)
+    say("GET ${url}")
+    let body = fetch(url) catch { e => { std.sys.Stdio.eprintln("fetch failed: ${e}"); return 1 } }
+    let d = hematograph.stremio.parse_meta(body) catch { e => { std.sys.Stdio.eprintln("parse failed: ${e}"); return 1 } }
+    say("${d.title.name} (${d.title.year}) runtime=${d.runtime} episodes=${d.episodes.len()} cast=${d.cast.len()}")
+    say("synopsis: ${d.synopsis[..std.num.min(d.synopsis.len(), 140)]}")
+    for e in d.episodes.slice(0, std.num.min(d.episodes.len(), 5)) {
+        say("  ${e.tag()} ${e.name} aired=${e.aired} id=${e.id}")
+    }
+    0
+}
+
+fn check_streams(kindword: str, id: str) -> u8 needs { std.sys.Stdio, hematograph.web.Curl } {
+    let kind = hematograph.core.Kind.from_slug(kindword) ?? .Movie
+    let addons: Vec<(str, str)> = [("Torrentio", TORRENTIO), ("Public Domain Movies", PUBLIC_DOMAIN)]
+    let all: Vec<hematograph.core.Source> = []
+    for (name, base) in addons {
+        let url = hematograph.stremio.stream_url(base, kind, id)
+        say("GET ${url}")
+        let body = fetch(url) catch { e => { std.sys.Stdio.eprintln("  fetch failed: ${e}"); continue } }
+        let sources = hematograph.stremio.parse_streams(name, body) catch { e => { std.sys.Stdio.eprintln("  parse failed: ${e}"); continue } }
+        say("  ${sources.len()} sources from ${name}")
+        for s in move sources { all.push(s) }
+    }
+    let distinct = hematograph.core.Source.unique(move all)
+    let wants = hematograph.core.Wants { order: ["Torrentio", "Public Domain Movies"] }
+    wants.rank(mut distinct)
+    say("${distinct.len()} distinct sources; top 12:")
+    for s in distinct.slice(0, std.num.min(distinct.len(), 12)) {
+        let tag = if s.is_torrent() { "torrent ${s.hash}" } else { "direct" }
+        say("  [${s.from}] ${s.name} | ${s.summary()} | ${hematograph.core.size_words(s.bytes)} | seeds ${s.seeders ?? 0u32} | ${tag}")
+    }
+    0
+}
+
+fn check_subs(kindword: str, id: str) -> u8 needs { std.sys.Stdio, hematograph.web.Curl } {
+    let kind = hematograph.core.Kind.from_slug(kindword) ?? .Movie
+    let url = hematograph.stremio.subtitle_url(OPENSUB, kind, id)
+    say("GET ${url}")
+    let body = fetch(url) catch { e => { std.sys.Stdio.eprintln("fetch failed: ${e}"); return 1 } }
+    let subs = hematograph.stremio.parse_subtitles(body) catch { e => { std.sys.Stdio.eprintln("parse failed: ${e}"); return 1 } }
+    say("${subs.len()} subtitles")
+    for s in subs.slice(0, std.num.min(subs.len(), 8)) { say("  ${s.language} | ${s.name} | ${s.url}") }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: probe manifest|search|meta|streams|subs ..."); return 2 }
+    provide { hematograph.web.Curl } {
+        match args[0] {
+            "manifest" => check_manifest(args[1])
+            "search" => check_search(args[1])
+            "meta" => if args.len() >= 3 { check_meta(args[1], args[2]) } else { 2 }
+            "streams" => if args.len() >= 3 { check_streams(args[1], args[2]) } else { 2 }
+            "subs" => if args.len() >= 3 { check_subs(args[1], args[2]) } else { 2 }
+            _ => { std.sys.Stdio.eprintln("unknown command"); 2 }
+        }
+    }
+}

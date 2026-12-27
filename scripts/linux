@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_CC="$ROOT/build/wgpu/29.0.1.1/bin/clang"
+cd "$ROOT"
+mkdir -p build
+exec blood build program -o build/hematograph "$@"

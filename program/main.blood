@@ -1,0 +1,22 @@
+/// The one installed executable: normal invocation opens Hematograph; the
+/// private `engine` invocation runs BloodTorrent for its parent process.
+namespace hematograph.program
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "engine" {
+        provide { std.tasks.PoolTasks, std.os.Libc, torr.sys.OsExt, hematograph.engine.Sockets } {
+            hematograph.engine.host.run(args[1])
+        }
+        return 0
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let engine_home = "${home}/.local/share/hematograph/engine"
+    let films = "${home}/.cache/hematograph/films"
+    let child: Option<std.sys.IoChild> = try {
+        Option<std.sys.IoChild>.Some(hematograph.engine.host.start("/proc/self/exe", engine_home, films)?)
+    } catch { _ => Option<std.sys.IoChild>.None }
+    let status = provide { ui.WindowHost, hematograph.web.Curl, hematograph.engine.Sockets } { hematograph.run() }
+    match move child { .Some(ch) => std.sys.IoChild.abort(move ch), .None => {} }
+    status
+}

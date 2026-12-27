@@ -1,0 +1,8 @@
+/// HTTPS client backed by libcurl. Synchronous calls, meant to run on worker threads.
+Package {
+    name: "hematograph.web"
+    ffi: Ffi {
+        symbols: ["curl_*", "fclose", "fflush", "free", "memcpy", "open_memstream"]
+        linux: Link { libs: ["curl"] }
+    }
+}

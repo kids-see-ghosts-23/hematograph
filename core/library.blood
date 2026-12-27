@@ -1,0 +1,216 @@
+/// Saved titles, watch history and where someone stopped. Stored as one JSON file.
+namespace hematograph.core
+
+@derive(Eq, std.Json)
+pub struct Watch {
+    /// Film id or episode video id.
+    pub video: str
+    /// "S1 E2", empty for a film.
+    pub label: str = ""
+    pub position: f64 = 0.0
+    pub duration: f64 = 0.0
+    pub finished: bool = false
+    /// Seconds since the Unix epoch of the last play.
+    pub at: i64 = 0
+    /// Key of the source last played, to resume the same release.
+    pub source: str = ""
+    /// Marked watched by hand without a play.
+    pub ticked: bool = false
+    /// Subtitle timing offset chosen for this video, in seconds.
+    pub sub_delay: f64 = 0.0
+}
+
+@derive(Eq, std.Json)
+pub struct Entry {
+    pub title: Title
+    pub saved: bool = false
+    pub saved_at: i64 = 0
+    pub watches: Vec<Watch> = []
+    /// Learned seconds from the end where credits begin for this show; 0 when unknown.
+    pub credits_at: f64 = 0.0
+    /// Chosen languages, empty means follow Settings.
+    pub subtitle_lang: str = ""
+    pub audio_lang: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Library {
+    pub version: u32 = 1
+    pub entries: Vec<Entry> = []
+    /// Smoothed bytes per second observed from torrents.
+    pub speed: f64 = 0.0
+}
+
+/// A poster under Continue Watching.
+@derive(Eq)
+pub struct Going {
+    pub title: Title
+    pub watch: Watch
+}
+
+/// Watches shorter than this are glances and are not offered as continue-watching.
+pub const GLANCE_SECONDS: f64 = 60.0
+
+pub fn nearly_done(position: f64, duration: f64) -> bool {
+    duration > 0.0 && (position >= duration * 0.95 || (duration > 1200.0 && duration - position < 120.0))
+}
+
+pub fn Library.entry(l: Library, id: str) -> Option<u64> {
+    l.entries.find_index { e => e.title.id == id }
+}
+
+priv fn Library.entry_slot(mut l: Library, title: Title) -> u64 {
+    if l.entry(title.id) is .Some(i) {
+        if !title.name.is_empty() { l.entries[i].title = title.clone() }
+        return i
+    }
+    l.entries.push(Entry { title: title.clone() })
+    l.entries.len() - 1
+}
+
+priv fn Entry.watch_slot(mut e: Entry, video: str, label: str) -> u64 {
+    let found = e.watches.find_index { w => w.video == video }
+    if found is .Some(i) { return i }
+    e.watches.push(Watch { video: video.clone(), label: label.clone() })
+    e.watches.len() - 1
+}
+
+/// Record playback progress for `video` under `title`.
+pub fn Library.note(mut l: Library, title: Title, now: Watch) {
+    let i = l.entry_slot(title)
+    let k = l.entries[i].watch_slot(now.video, now.label)
+    let was_finished = l.entries[i].watches[k].finished
+    let auto_finished = now.finished || nearly_done(now.position, now.duration) || (was_finished && now.position < GLANCE_SECONDS)
+    l.entries[i].watches[k] = Watch { finished: auto_finished, ..now.clone() }
+}
+
+/// Mark a video watched by hand; position in a show is preserved.
+pub fn Library.mark_watched(mut l: Library, title: Title, video: str, label: str, at: i64) {
+    let i = l.entry_slot(title)
+    let k = l.entries[i].watch_slot(video, label)
+    let w = l.entries[i].watches[k]
+    if w.ticked || w.duration == 0.0 {
+        l.entries[i].watches[k].ticked = true
+    }
+    l.entries[i].watches[k].finished = true
+    l.entries[i].watches[k].position = 0.0
+    l.entries[i].watches[k].at = at
+    l.sweep()
+}
+
+/// Forget a video and any resume position for it.
+pub fn Library.mark_unwatched(mut l: Library, id: str, video: str) {
+    let .Some(i) = l.entry(id) else { return }
+    l.entries[i].watches.retain { w => w.video != video }
+    l.sweep()
+}
+
+pub fn Library.learn_speed(mut l: Library, bytes_per_second: f64) {
+    if bytes_per_second > 0.0 {
+        l.speed = if l.speed > 0.0 { (l.speed * 3.0 + bytes_per_second) / 4.0 } else { bytes_per_second }
+    }
+}
+
+pub fn Library.learn_credits(mut l: Library, id: str, credits_at: f64) {
+    if l.entry(id) is .Some(i) { l.entries[i].credits_at = credits_at }
+}
+
+pub fn Library.credits_at(l: Library, id: str) -> f64 {
+    if l.entry(id) is .Some(i) { l.entries[i].credits_at } else { 0.0 }
+}
+
+pub fn Library.subtitle_lang(l: Library, id: str) -> str {
+    if l.entry(id) is .Some(i) { l.entries[i].subtitle_lang.clone() } else { "" }
+}
+
+pub fn Library.audio_lang(l: Library, id: str) -> str {
+    if l.entry(id) is .Some(i) { l.entries[i].audio_lang.clone() } else { "" }
+}
+
+pub fn Library.keep_subtitle_lang(mut l: Library, title: Title, lang: str) {
+    let i = l.entry_slot(title)
+    l.entries[i].subtitle_lang = lang.clone()
+}
+
+pub fn Library.keep_audio_lang(mut l: Library, title: Title, lang: str) {
+    let i = l.entry_slot(title)
+    l.entries[i].audio_lang = lang.clone()
+}
+
+/// Save or unsave a title. Returns whether it is saved now.
+pub fn Library.toggle_saved(mut l: Library, title: Title, at: i64) -> bool {
+    let i = l.entry_slot(title)
+    let on = !l.entries[i].saved
+    l.entries[i].saved = on
+    l.entries[i].saved_at = if on { at } else { 0 }
+    l.sweep()
+    on
+}
+
+pub fn Library.is_saved(l: Library, id: str) -> bool {
+    if l.entry(id) is .Some(i) { l.entries[i].saved } else { false }
+}
+
+/// Drop entries with neither a save nor a watch.
+priv fn Library.sweep(mut l: Library) {
+    l.entries.retain { e => e.saved || !e.watches.is_empty() }
+}
+
+pub fn Library.watch(l: Library, id: str, video: str) -> Option<Watch> {
+    let .Some(i) = l.entry(id) else { return .None }
+    for w in l.entries[i].watches { if w.video == video { return .Some(w.clone()) } }
+    .None
+}
+
+/// Where to start playback: the saved position, or 0 when finished or only glanced at.
+pub fn Library.resume_position(l: Library, id: str, video: str) -> f64 {
+    let .Some(w) = l.watch(id, video) else { return 0.0 }
+    if w.finished || w.position < GLANCE_SECONDS { 0.0 } else { w.position }
+}
+
+/// The most relevant watch in an entry: recent and real progress beats a glance or a manual tick.
+pub fn Entry.latest(e: Entry) -> Option<Watch> {
+    let weight: fn(Watch) -> i64 = { w => (if w.finished || w.position >= GLANCE_SECONDS { 2 } else { 0 }) + (if w.ticked { 0 } else { 1 }) }
+    let best: Option<u64> = .None
+    for i in 0..e.watches.len() {
+        if best is .Some(b) {
+            let (x, y) = (weight(e.watches[b]), weight(e.watches[i]))
+            if x > y || x == y && e.watches[b].at >= e.watches[i].at { continue }
+        }
+        best = .Some(i)
+    }
+    if best is .Some(b) { .Some(e.watches[b].clone()) } else { .None }
+}
+
+/// Continue watching, latest first. A show appears once, with the last episode watched.
+pub fn Library.continue_watching(l: Library) -> Vec<Going> {
+    let out: Vec<Going> = []
+    for e in l.entries {
+        let .Some(w) = e.latest() else { continue }
+        if w.finished && !(e.title.kind is .Series) { continue }
+        if !w.finished && w.position < GLANCE_SECONDS { continue }
+        out.push(Going { title: e.title.clone(), watch: w })
+    }
+    out.sort_by { a, b => b.watch.at.cmp(a.watch.at) }
+    out
+}
+
+pub fn Library.saved_titles(l: Library) -> Vec<Title> {
+    let kept = l.entries.filter { e => e.saved }
+    kept.sort_by { a, b => b.saved_at.cmp(a.saved_at) }
+    [e.title.clone() for e in kept]
+}
+
+/// Everything watched, latest first.
+pub fn Library.history(l: Library) -> Vec<Going> {
+    let out: Vec<Going> = []
+    for e in l.entries { for w in e.watches { out.push(Going { title: e.title.clone(), watch: w.clone() }) } }
+    out.sort_by { a, b => b.watch.at.cmp(a.watch.at) }
+    out
+}
+
+/// Clear watch history and progress, keeping saved titles.
+pub fn Library.clear_history(mut l: Library) {
+    for e in mut l.entries { e.watches = [] }
+    l.sweep()
+}

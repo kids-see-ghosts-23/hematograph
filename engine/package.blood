@@ -1,0 +1,8 @@
+/// How to talk to the torrent engine, which runs as a child process of this program.
+Package {
+    name: "hematograph.engine"
+    caps: [.Clock, .Net, .Random, .Scheduler]
+    test_caps: [.Env, .Fs, .Net, .Scheduler]
+    deps: [Dep { name: "hematograph.core" }]
+    ffi: Ffi { symbols: ["socket", "connect", "setsockopt"] }
+}

@@ -1,0 +1,175 @@
+/// What a release name says about the file: resolution, codec, source, audio, edition markers.
+namespace hematograph.core
+
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub enum Quality { Unknown, SD, HD, FullHD, UltraHD }
+
+pub fn Quality.words(q: Quality) -> str {
+    match q { .Unknown => "", .SD => "480p", .HD => "720p", .FullHD => "1080p", .UltraHD => "4K" }
+}
+
+pub fn Quality.rank(q: Quality) -> u64 {
+    match q { .Unknown => 0, .SD => 1, .HD => 2, .FullHD => 3, .UltraHD => 4 }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Picture { Unknown, H264, H265, AV1, VP9, Legacy }
+
+pub fn Picture.words(p: Picture) -> str {
+    match p { .Unknown => "", .H264 => "H.264", .H265 => "H.265", .AV1 => "AV1", .VP9 => "VP9", .Legacy => "MPEG-4" }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum AudioCodec { Unknown, AAC, AC3, EAC3, Opus, Flac, Mp3, DTS, TrueHD }
+
+pub fn AudioCodec.words(a: AudioCodec) -> str {
+    match a { .Unknown => "", .AAC => "AAC", .AC3 => "Dolby Digital", .EAC3 => "Dolby Digital+", .Opus => "Opus", .Flac => "FLAC", .Mp3 => "MP3", .DTS => "DTS", .TrueHD => "TrueHD" }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Origin { Unknown, Cam, TV, Web, Disc }
+
+pub fn Origin.words(o: Origin) -> str {
+    match o { .Unknown => "", .Cam => "Cam", .TV => "TV", .Web => "WEB", .Disc => "Blu-ray" }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Container { Unknown, MP4, MKV, Other }
+
+pub fn Container.words(c: Container) -> str {
+    match c { .Unknown => "", .MP4 => "MP4", .MKV => "MKV", .Other => "Other" }
+}
+
+@derive(Eq, std.Json)
+pub struct SourceFacts {
+    pub quality: Quality = .Unknown
+    pub picture: Picture = .Unknown
+    pub audio: AudioCodec = .Unknown
+    pub origin: Origin = .Unknown
+    pub container: Container = .Unknown
+    pub hdr: bool = false
+    /// Dolby Vision without an HDR10 fallback, which some players render purple and green.
+    pub dovi_only: bool = false
+    pub dubbed: bool = false
+    pub sample: bool = false
+    /// A release naming several spoken languages, like "Multi" or "Dual".
+    pub multi_audio: bool = false
+    /// Three-letter language codes the name explicitly mentions.
+    pub languages: Vec<str> = []
+}
+
+/// Lowercased ASCII words, splitting at dots, dashes, brackets and spaces. Digits stay together.
+priv fn tokens(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let spaced = std.text.lower(name.replace(".", " ").replace("_", " ").replace("-", " ").replace("[", " ").replace("]", " ").replace("(", " ").replace(")", " "))
+    for t in std.text.split_whitespace(spaced) {
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn language_of(word: str) -> str {
+    match word {
+        "english" | "eng" => "eng"
+        "french" | "francais" | "fre" | "fra" => "fre"
+        "german" | "deutsch" | "ger" | "deu" => "ger"
+        "spanish" | "espanol" | "spa" => "spa"
+        "italian" | "ita" => "ita"
+        "portuguese" | "por" => "por"
+        "russian" | "rus" => "rus"
+        "japanese" | "jpn" => "jpn"
+        "korean" | "kor" => "kor"
+        "chinese" | "mandarin" | "chi" | "zho" => "chi"
+        "hindi" | "hin" => "hin"
+        "arabic" | "ara" => "ara"
+        "turkish" | "tur" => "tur"
+        "polish" | "pol" => "pol"
+        "dutch" | "dut" | "nld" => "dut"
+        "swedish" | "swe" => "swe"
+        _ => ""
+    }
+}
+
+priv fn add_lang(mut langs: Vec<str>, code: str) {
+    if code.is_empty() || langs.contains(code) { return }
+    langs.push(code.clone())
+}
+
+pub fn SourceFacts.parse(name: str) -> SourceFacts {
+    let f = SourceFacts {}
+    let words = tokens(name)
+    let (vision, plain_hdr) = (false, false)
+    for i in 0..words.len() {
+        let w = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        match w {
+            "2160p" | "4k" | "uhd" => f.quality = .UltraHD
+            "1080p" | "1080i" | "fhd" => if f.quality != .UltraHD { f.quality = .FullHD }
+            "720p" => if f.quality != .UltraHD && f.quality != .FullHD { f.quality = .HD }
+            "480p" | "576p" | "360p" | "dvdrip" | "xvid" | "divx" => if f.quality == .Unknown { f.quality = .SD }
+            _ => {}
+        }
+        match w {
+            "x264" | "h264" | "avc" => f.picture = .H264
+            "x265" | "h265" | "hevc" => f.picture = .H265
+            "h" | "x" => if next == "264" { f.picture = .H264 } else if next == "265" { f.picture = .H265 }
+            "av1" => f.picture = .AV1
+            "vp9" => f.picture = .VP9
+            "xvid" | "divx" => f.picture = .Legacy
+            "hdr" | "hdr10" | "hdr10plus" | "hlg" => plain_hdr = true
+            "dv" | "dovi" => vision = true
+            "dolby" => if next == "vision" { vision = true }
+            "aac" | "aac2" | "aac5" | "aac51" => if f.audio == .Unknown { f.audio = .AAC }
+            "ac3" | "dd5" | "dd2" | "dd" | "dd51" => if f.audio == .Unknown { f.audio = .AC3 }
+            "eac3" | "ddp" | "ddp5" | "ddp2" | "ddp7" | "ddp51" => f.audio = .EAC3
+            "opus" => if f.audio == .Unknown { f.audio = .Opus }
+            "flac" => if f.audio == .Unknown { f.audio = .Flac }
+            "mp3" => if f.audio == .Unknown { f.audio = .Mp3 }
+            "dts" | "dtshd" | "dtsx" => f.audio = .DTS
+            "truehd" | "atmos" => f.audio = .TrueHD
+            "cam" | "camrip" | "hdcam" | "ts" | "hdts" | "telesync" | "tc" | "telecine" | "scr" | "screener" | "dvdscr" => if f.origin != .Disc && f.origin != .Web { f.origin = .Cam }
+            "hdtv" | "pdtv" | "tvrip" => if f.origin == .Unknown { f.origin = .TV }
+            "web" | "webrip" | "webdl" => if f.origin != .Cam && f.origin != .Disc { f.origin = .Web }
+            "bluray" | "bdrip" | "brrip" | "bdremux" | "remux" | "dvdrip" | "dvd" => if f.origin != .Cam { f.origin = .Disc }
+            "dubbed" | "dub" => f.dubbed = true
+            "sample" => f.sample = true
+            "multi" | "dual" | "multiaudio" => f.multi_audio = true
+            _ => {}
+        }
+        let code = language_of(w)
+        if !code.is_empty() { add_lang(mut f.languages, code) }
+        if w == "multi" || w == "dual" { f.multi_audio = true }
+    }
+    if f.multi_audio && f.languages.is_empty() { add_lang(mut f.languages, "eng") }
+    f.hdr = plain_hdr || vision
+    f.dovi_only = vision && !plain_hdr
+    f.container = Container.from_name(name)
+    f
+}
+
+pub fn Container.from_name(name: str) -> Container {
+    let low = std.text.lower(name.trim())
+    if low.ends_with(".mp4") || low.ends_with(".m4v") || low.ends_with(".mov") { return .MP4 }
+    if low.ends_with(".mkv") || low.ends_with(".webm") { return .MKV }
+    if low.ends_with(".avi") || low.ends_with(".wmv") || low.ends_with(".ts") || low.ends_with(".m2ts") || low.ends_with(".mpg") || low.ends_with(".mpeg") || low.ends_with(".iso") || low.ends_with(".flv") { return .Other }
+    .Unknown
+}
+
+/// Linux MVP plays almost everything; only a Dolby-Vision-only file is refused.
+pub fn SourceFacts.supported(f: SourceFacts) -> bool { !f.dovi_only }
+
+pub fn SourceFacts.mentions_language(f: SourceFacts, code: str) -> bool {
+    if f.languages.is_empty() { return true }
+    f.languages.contains(code)
+}
+
+pub fn SourceFacts.short_line(f: SourceFacts) -> str {
+    let parts: Vec<str> = []
+    if f.quality != .Unknown { parts.push(f.quality.words()) }
+    if !f.picture.words().is_empty() { parts.push(f.picture.words()) }
+    if !f.origin.words().is_empty() { parts.push(f.origin.words()) }
+    if !f.audio.words().is_empty() { parts.push(f.audio.words()) }
+    if f.hdr { parts.push("HDR") }
+    std.text.join(parts, " · ")
+}

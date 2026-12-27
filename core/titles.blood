@@ -1,0 +1,153 @@
+/// Films, series and episodes as the app keeps them, whichever add-on they came from.
+namespace hematograph.core
+
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub enum Kind { Movie, Series, Tv, Events, Sports }
+
+pub fn Kind.slug(k: Kind) -> str {
+    match k { .Movie => "movie", .Series => "series", .Tv => "tv", .Events => "events", .Sports => "sports" }
+}
+
+pub fn Kind.from_slug(word: str) -> Option<Kind> {
+    match word { "movie" => .Some(.Movie), "series" => .Some(.Series), "tv" => .Some(.Tv), "events" => .Some(.Events), "sports" => .Some(.Sports), _ => .None }
+}
+
+pub fn Kind.is_live(k: Kind) -> bool { k is .Tv | .Events | .Sports }
+
+/// One film or series in a row, a result list, or the library.
+@derive(Eq, std.Json)
+pub struct Title {
+    pub id: str
+    pub kind: Kind = .Movie
+    pub name: str = ""
+    /// Written as a year or a range: "1968", "1959–1964".
+    pub year: str = ""
+    pub poster: str = ""
+    /// In tenths: 78 means 7.8. Zero when unrated.
+    pub rating: u32 = 0
+    pub genres: Vec<str> = []
+    /// Set when only one add-on knows it, such as live channels.
+    pub from: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Episode {
+    /// Add-on video id, e.g. "tt0052520:1:2".
+    pub id: str
+    pub season: u32 = 0
+    pub number: u32 = 0
+    pub name: str = ""
+    pub aired: str = ""
+    pub still: str = ""
+    pub overview: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Detail {
+    pub title: Title
+    pub backdrop: str = ""
+    pub synopsis: str = ""
+    pub runtime: str = ""
+    pub cast: Vec<str> = []
+    pub directors: Vec<str> = []
+    pub episodes: Vec<Episode> = []
+}
+
+/// First four-digit year at the start of the written year, or 0.
+pub fn Title.first_year(t: Title) -> u32 {
+    let n: u32 = 0
+    for i in 0..std.num.min(t.year.len(), 4) {
+        let b = t.year.byte(i)
+        if b < '0' || b > '9' { return 0 }
+        n = n * 10 + (b - '0').to_u32()
+    }
+    if std.num.min(t.year.len(), 4) == 4 { n } else { 0 }
+}
+
+/// "7.8", or empty when unrated.
+pub fn Title.rating_words(t: Title) -> str { if t.rating == 0 { "" } else { "${t.rating / 10}.${t.rating % 10}" } }
+
+/// "1968 · 7.8 · Drama" — the card's quiet line.
+pub fn Title.byline(t: Title) -> str {
+    let parts: Vec<str> = []
+    if !t.year.is_empty() { parts.push(t.year.clone()) }
+    if !t.rating_words().is_empty() { parts.push(t.rating_words()) }
+    for genre in t.genres {
+        let clean = genre.trim()
+        if !clean.is_empty() { parts.push(clean.clone()); break }
+    }
+    std.text.join(parts, " · ")
+}
+
+/// Seasons present, in ascending order with specials (season 0) last.
+pub fn Detail.seasons(d: Detail) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for e in d.episodes { if !out.contains(e.season) { out.push(e.season) } }
+    out.sort_by { a, b => season_key(a).cmp(season_key(b)) }
+    out
+}
+
+priv fn season_key(n: u32) -> u32 { if n == 0 { std.u32.MAX } else { n } }
+
+/// Indices into `episodes` of one season, in episode order.
+pub fn Detail.season_rows(d: Detail, season: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..d.episodes.len() { if d.episodes[i].season == season { out.push(i) } }
+    out.sort_by { a, b => d.episodes[a].number.cmp(d.episodes[b].number) }
+    out
+}
+
+pub fn Detail.find_episode(d: Detail, id: str) -> Option<u64> {
+    d.episodes.find_index { e => e.id == id }
+}
+
+pub fn Episode.is_aired(e: Episode, today: str) -> bool { e.aired.is_empty() || e.aired <= today }
+
+/// The next episode after `id` that has aired, crossing into later seasons.
+pub fn Detail.next_episode(d: Detail, id: str, today: str) -> Option<u64> {
+    let .Some(at) = d.find_episode(id) else { return .None }
+    let (se, no) = (d.episodes[at].season, d.episodes[at].number)
+    let best: Option<u64> = .None
+    for i in 0..d.episodes.len() {
+        let e = d.episodes[i]
+        if e.season == 0 && se != 0 { continue }
+        if se == 0 && e.season != 0 { continue }
+        if (e.season, e.number) <= (se, no) || !e.is_aired(today) { continue }
+        if best is .Some(b) && (d.episodes[b].season, d.episodes[b].number) <= (e.season, e.number) { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The episode before `id`, crossing back into earlier seasons.
+pub fn Detail.prev_episode(d: Detail, id: str) -> Option<u64> {
+    let .Some(at) = d.find_episode(id) else { return .None }
+    let (se, no) = (d.episodes[at].season, d.episodes[at].number)
+    let best: Option<u64> = .None
+    for i in 0..d.episodes.len() {
+        let e = d.episodes[i]
+        if (e.season == 0) != (se == 0) || (e.season, e.number) >= (se, no) { continue }
+        if best is .Some(b) && (d.episodes[b].season, d.episodes[b].number) >= (e.season, e.number) { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The newest aired regular episode, for a show's Play button.
+pub fn Detail.first_episode(d: Detail, today: str) -> Option<u64> {
+    let rows = d.episodes
+    let best: Option<u64> = .None
+    for i in 0..rows.len() {
+        let e = rows[i]
+        if !e.is_aired(today) { continue }
+        if best is .Some(b) && (rows[b].season, rows[b].number) <= (e.season, e.number) { continue }
+        if e.season == 0 && best is .Some(b) && rows[b].season != 0 { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// "S1 E2", or "Special 3".
+pub fn Episode.tag(e: Episode) -> str {
+    if e.season == 0 { "Special ${e.number}" } else { "S${e.season} E${e.number}" }
+}

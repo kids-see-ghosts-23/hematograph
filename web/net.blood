@@ -1,0 +1,170 @@
+/// Minimal HTTPS GET client over libcurl.
+namespace hematograph.web
+
+@derive(Eq, Show)
+pub enum FetchError {
+    Init
+    Network
+    Timeout
+    TooLarge
+    UnsafeUrl
+    BadStatus { code: u16 }
+    BadBody
+}
+
+@derive(Eq)
+pub struct Reply {
+    pub status: u16
+    pub body: Vec<u8>
+}
+
+@target(os: "linux")
+pub shareable extern service Curl {
+    priv fn global_init(flags: i64) -> i32 = "curl_global_init"
+    priv fn easy_new() -> u64 = "curl_easy_init"
+    priv fn easy_free(easy: u64) = "curl_easy_cleanup"
+    priv fn set_long(easy: u64, opt: i32, ...value: i64) -> i32 = "curl_easy_setopt"
+    priv fn set_text(easy: u64, opt: i32, ...value: std.ffi.CStr) -> i32 = "curl_easy_setopt"
+    priv fn get_i64(easy: u64, opt: i32, ...@ptr mut answer: [i64]) -> i32 = "curl_easy_getinfo"
+    priv fn append_header(list: u64, text: std.ffi.CStr) -> u64 = "curl_slist_append"
+    priv fn free_headers(list: u64) = "curl_slist_free_all"
+    priv fn multi_new() -> u64 = "curl_multi_init"
+    priv fn multi_add(multi: u64, easy: u64) -> i32 = "curl_multi_add_handle"
+    priv fn multi_remove(multi: u64, easy: u64) -> i32 = "curl_multi_remove_handle"
+    priv fn multi_perform(multi: u64, mut running: i32) -> i32 = "curl_multi_perform"
+    priv fn multi_wait(multi: u64, extra: u64, extra_count: u32, timeout_ms: i32, mut ready: i32) -> i32 = "curl_multi_wait"
+    priv fn multi_info(multi: u64, mut left: i32) -> u64 = "curl_multi_info_read"
+    priv fn multi_free(multi: u64) -> i32 = "curl_multi_cleanup"
+    priv fn memstream(@ptr mut at: [u64], @ptr mut len: [u64]) -> u64 = "open_memstream"
+    priv fn flush(paper: u64) -> i32 = "fflush"
+    priv fn fclose(paper: u64) -> i32 = "fclose"
+    priv fn release(at: u64) = "free"
+    priv fn copy(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy"
+}
+
+// curl_easy_setopt option ids from curl/curl.h
+priv const OPT_WRITE_DATA: i32 = 10_001
+priv const OPT_URL: i32 = 10_002
+priv const OPT_USER_AGENT: i32 = 10_018
+priv const OPT_HTTP_HEADER: i32 = 10_023
+priv const OPT_ACCEPT_ENCODING: i32 = 10_102
+priv const OPT_PROTOCOLS_STR: i32 = 10_318
+priv const OPT_REDIR_PROTOCOLS_STR: i32 = 10_319
+priv const OPT_TIMEOUT_SECS: i32 = 13
+priv const OPT_LOW_SPEED_LIMIT: i32 = 19
+priv const OPT_LOW_SPEED_TIME: i32 = 20
+priv const OPT_FOLLOW_LOCATION: i32 = 52
+priv const OPT_MAX_REDIRS: i32 = 68
+priv const OPT_CONNECT_TIMEOUT_SECS: i32 = 78
+priv const OPT_NOSIGNAL: i32 = 99
+priv const OPT_MAX_FILE_SIZE: i32 = 30_117
+
+priv const INFO_STATUS: i32 = 0x20_0002
+priv const INFO_DOWNLOADED: i32 = 0x60_0008
+
+priv const CURL_GLOBAL_DEFAULT: i64 = 3
+priv const CURL_ERROR_TOO_LARGE: i32 = 63
+priv const CURL_ERROR_TIMEOUT: i32 = 28
+priv const CURL_ERROR_UNSAFE: i32 = 1
+
+/// Must be called once from a single thread before other threads fetch.
+pub fn global_init() -> bool needs { Curl } {
+    Curl.global_init(CURL_GLOBAL_DEFAULT) == 0
+}
+
+/// GET an https URL. Redirects stay on https; responses are bounded and time-limited.
+pub fn get(url: str, max_bytes: u64, timeout_secs: i64) -> Reply needs { Curl } fails { FetchError } {
+    if !url.starts_with("https://") { fail .UnsafeUrl }
+    let easy = Curl.easy_new()
+    if easy == 0 { fail .Init }
+    defer Curl.easy_free(easy)
+    let multi = Curl.multi_new()
+    if multi == 0 { fail .Init }
+    defer { let _ = Curl.multi_free(multi) }
+
+    provide { std.mem.Arena } {
+        let parsed = std.ffi.CStr.from_str(url) catch { std.Malformed { .. } => fail .UnsafeUrl }
+        let _ = Curl.set_text(easy, OPT_URL, parsed)
+    }
+    let _ = Curl.set_text(easy, OPT_USER_AGENT, c"Hematograph/0.1")
+    // Empty string asks libcurl to accept every encoding it was built with.
+    let _ = Curl.set_text(easy, OPT_ACCEPT_ENCODING, c"")
+    let _ = Curl.set_text(easy, OPT_PROTOCOLS_STR, c"https")
+    let _ = Curl.set_text(easy, OPT_REDIR_PROTOCOLS_STR, c"https")
+    let headers = Curl.append_header(0, c"Accept-Language: en")
+    defer Curl.free_headers(headers)
+    let _ = Curl.set_long(easy, OPT_HTTP_HEADER, headers.to_i64())
+
+    let limit = if max_bytes > 0 { max_bytes } else { 32 * 1024 * 1024 }
+    let options: [(i32, i64); 9] = [
+        (OPT_FOLLOW_LOCATION, 1)
+        (OPT_MAX_REDIRS, 8)
+        (OPT_NOSIGNAL, 1)
+        (OPT_CONNECT_TIMEOUT_SECS, std.num.min(timeout_secs, 20))
+        (OPT_TIMEOUT_SECS, timeout_secs)
+        (OPT_LOW_SPEED_LIMIT, 512)
+        (OPT_LOW_SPEED_TIME, 12)
+        (OPT_MAX_FILE_SIZE, limit.to_i64())
+        (OPT_WRITE_DATA, 0)
+    ]
+    for (opt, value) in options { let _ = Curl.set_long(easy, opt, value) }
+
+    let (buffer, length): ([u64; 1], [u64; 1]) = ([0], [0])
+    let stream = Curl.memstream(mut buffer, mut length)
+    if stream == 0 { fail .Init }
+    defer {
+        let _ = Curl.fclose(stream)
+        if buffer[0] != 0 { Curl.release(buffer[0]) }
+    }
+    let _ = Curl.set_long(easy, OPT_WRITE_DATA, stream.to_i64())
+    if Curl.multi_add(multi, easy) != 0 { fail .Init }
+    defer { let _ = Curl.multi_remove(multi, easy) }
+
+    let running: i32 = 1
+    while true {
+        if Curl.multi_perform(multi, mut running) != 0 { fail .Network }
+        if running == 0 { break }
+        let ready: i32 = 0
+        let _ = Curl.multi_wait(multi, 0, 0, 500, mut ready)
+        let _ = Curl.flush(stream)
+        if length[0] > limit { fail .TooLarge }
+    }
+    let error = message_code(multi, easy)
+    if error != 0 {
+        if error == CURL_ERROR_TOO_LARGE { fail .TooLarge }
+        if error == CURL_ERROR_TIMEOUT { fail .Timeout }
+        if error == CURL_ERROR_UNSAFE { fail .UnsafeUrl }
+        fail .Network
+    }
+    let status: [i64; 1] = [0]
+    let _ = Curl.get_i64(easy, INFO_STATUS, mut status)
+    let code = std.num.clamp(status[0], 0, 999).to_u16()
+    if code < 200 || code > 299 { fail .BadStatus { code } }
+    let _ = Curl.flush(stream)
+    if length[0] > limit { fail .TooLarge }
+    let body: Vec<u8> = Vec.filled(length[0], 0)
+    if length[0] > 0 { let _ = Curl.copy(mut body, buffer[0], length[0]) }
+    Reply { status: code, body }
+}
+
+/// Outcome message code for the completed easy handle; 0 means success.
+priv fn message_code(multi: u64, easy: u64) -> i32 needs { Curl } {
+    let left: i32 = 0
+    while true {
+        let msg = Curl.multi_info(multi, mut left)
+        if msg == 0 { return 0 }
+        // CURLMsg layout: CURLMSG (i32) at 0, easy handle at 8, result (CURLcode) at 16.
+        let raw: [u8; 24] = [0; 24]
+        let _ = Curl.copy(mut raw, msg, 24)
+        let mut_handle = raw[8].to_u64() | (raw[9].to_u64() << 8) | (raw[10].to_u64() << 16) | (raw[11].to_u64() << 24)
+            | (raw[12].to_u64() << 32) | (raw[13].to_u64() << 40) | (raw[14].to_u64() << 48) | (raw[15].to_u64() << 56)
+        if mut_handle == easy { return raw[16].to_i32() | (raw[17].to_i32() << 8) }
+    }
+    0
+}
+
+pub fn get_text(url: str, max_bytes: u64, timeout_secs: i64) -> str needs { Curl } fails { FetchError } {
+    let reply = get(url, max_bytes, timeout_secs)?
+    let text = std.text.from_utf8(reply.body) catch { _ => fail .BadBody }
+    text
+}

@@ -1,0 +1,333 @@
+/// Pure Stremio add-on protocol helpers. No network here: callers fetch and hand bytes to the parsers.
+namespace hematograph.stremio
+
+@derive(Show)
+pub enum Trouble { Unreadable }
+
+/// A catalog an add-on offers.
+@derive(Eq)
+pub struct Shown {
+    pub base: str
+    pub kind: hematograph.core.Kind
+    pub id: str
+    pub name: str
+    pub genres: Vec<str> = []
+    pub searches: bool = false
+}
+
+@derive(Eq)
+pub struct Manifest {
+    pub addon: hematograph.core.Addon
+    pub lists: Vec<Shown>
+}
+
+/// What part of a catalog is requested.
+@derive(Eq)
+pub struct CatalogQuery {
+    pub genre: str = ""
+    pub search: str = ""
+    pub skip: u32 = 0
+}
+
+@derive(Eq)
+pub struct Caption {
+    pub language: str
+    pub url: str
+    pub name: str = ""
+}
+
+pub fn manifest_url(base: str) -> str { "${base}/manifest.json" }
+
+pub fn catalog_url(list: Shown, q: CatalogQuery) -> str {
+    let extra: Vec<str> = []
+    if !q.genre.is_empty() { extra.push("genre=${percent_encode(q.genre)}") }
+    if !q.search.is_empty() { extra.push("search=${percent_encode(q.search)}") }
+    if q.skip > 0 { extra.push("skip=${q.skip}") }
+    let tail = if extra.is_empty() { "" } else { "/${std.text.join(extra, "&")}" }
+    "${list.base}/catalog/${list.kind.slug()}/${percent_encode(list.id)}${tail}.json"
+}
+
+pub fn meta_url(base: str, kind: hematograph.core.Kind, id: str) -> str {
+    "${base}/meta/${kind.slug()}/${percent_encode(id)}.json"
+}
+
+pub fn stream_url(base: str, kind: hematograph.core.Kind, video: str) -> str {
+    "${base}/stream/${kind.slug()}/${percent_encode(video)}.json"
+}
+
+pub fn subtitle_url(base: str, kind: hematograph.core.Kind, video: str) -> str {
+    "${base}/subtitles/${kind.slug()}/${percent_encode(video)}.json"
+}
+
+/// Percent-encode everything except RFC 3986 unreserved characters and colon.
+pub fn percent_encode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == ':'
+        if safe {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+// ---- JSON reading helpers. Anything missing or the wrong type counts as absent, since any server can answer.
+
+priv fn text_field(c: std.json.Cursor, key: str) -> str {
+    plain((try c.str_or(key, "")).ok() ?? "")
+}
+
+priv fn u64_field(c: std.json.Cursor, key: str) -> u64 {
+    (try c.u64_or(key, 0)).ok() ?? 0
+}
+
+priv fn bool_field(c: std.json.Cursor, key: str, fallback: bool) -> bool {
+    (try c.bool_or(key, fallback)).ok() ?? fallback
+}
+
+priv fn elems(c: std.json.Cursor, key: str, see: std.json.Cursor -> () from { see }) {
+    let got = (try c.opt_field(key)).ok() ?? Option.None
+    let .Some(list) = got else { return }
+    while true {
+        let next = (try list.next_elem()).ok() ?? Option.None
+        let .Some(one) = next else { break }
+        see(one)
+    }
+}
+
+priv fn string_list(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    elems(c, key) { one =>
+        if (try one.as_str()) is .Ok(s) { out.push(plain(s)) }
+    }
+    out
+}
+
+/// List of strings that some add-ons send as one comma-separated string or a single string.
+priv fn names_field(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out = string_list(c, key)
+    if !out.is_empty() { return out }
+    let one = text_field(c, key)
+    if one.is_empty() { return out }
+    for part in std.text.split(one, ",") {
+        let p = part.trim()
+        if !p.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn first_nonempty(c: std.json.Cursor, a: str, b: str) -> str {
+    let s = text_field(c, a)
+    if s.is_empty() { text_field(c, b) } else { s }
+}
+
+/// Decode a few HTML entities that web-oriented catalogs leave in their text.
+priv fn plain(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    s.replace("&apos;", "'").replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+priv fn ensure_object(c: std.json.Cursor) fails { Trouble } {
+    let k = (try c.kind()).ok() ?? .Null
+    if !(k is .Object) { fail .Unreadable }
+}
+
+// ---- manifest
+
+pub fn parse_manifest(base: str, body: [u8]) -> Manifest fails { Trouble } {
+    let c = std.json.Cursor.new(body)
+    ensure_object(c)?
+    let name = text_field(c, "name")
+    if name.is_empty() { fail .Unreadable }
+    let addon = hematograph.core.Addon { base: base.clone(), name }
+    let lists: Vec<Shown> = []
+    elems(c, "resources") { r =>
+        let n = (try r.as_str()).ok() ?? text_field(r, "name")
+        if n == "stream" { addon.streams = true }
+        if n == "subtitles" { addon.subtitles = true }
+    }
+    elems(c, "catalogs") { l =>
+        if one_catalog(base, addon.name, l) is .Some(list) { lists.push(list) }
+    }
+    addon.catalogs = !lists.is_empty()
+    Manifest { addon, lists }
+}
+
+priv fn one_catalog(base: str, addon_name: str, l: std.json.Cursor) -> Option<Shown> {
+    let kind = hematograph.core.Kind.from_slug(text_field(l, "type"))?
+    let shown = Shown { base: base.clone(), kind, id: text_field(l, "id"), name: text_field(l, "name") }
+    let need_extra = shown.id.is_empty()
+    let extra_missing = false
+    elems(l, "extra") { e =>
+        let what = text_field(e, "name")
+        if what == "genre" { shown.genres = string_list(e, "options") }
+        if what == "search" { shown.searches = true } else if bool_field(e, "isRequired", false) { extra_missing = true }
+    }
+    if shown.name.is_empty() { shown.name = addon_name.clone() }
+    if extra_missing { .None } else { .Some(shown) }
+}
+
+// ---- catalog
+
+pub fn parse_catalog(body: [u8]) -> Vec<hematograph.core.Title> fails { Trouble } {
+    let c = std.json.Cursor.new(body)
+    ensure_object(c)?
+    let out: Vec<hematograph.core.Title> = []
+    elems(c, "metas") { m =>
+        if one_title(m) is .Some(t) { out.push(t) }
+    }
+    out
+}
+
+priv fn rating_tenths(s: str) -> u32 {
+    let n = (try std.num.parse_f64(s)).ok() ?? 0.0
+    if n > 0.0 && n <= 10.0 { (n * 10.0 + 0.5).to_u32() } else { 0 }
+}
+
+priv fn one_title(c: std.json.Cursor) -> Option<hematograph.core.Title> {
+    let id = text_field(c, "id")
+    if id.is_empty() { id = text_field(c, "imdb_id") }
+    let name = text_field(c, "name")
+    let kind = hematograph.core.Kind.from_slug(text_field(c, "type"))?
+    if id.is_empty() || name.is_empty() { return .None }
+    let year = text_field(c, "releaseInfo")
+    if year.is_empty() { year = text_field(c, "year") }
+    let genres = string_list(c, "genres")
+    if genres.is_empty() { genres = names_field(c, "genre") }
+    .Some(hematograph.core.Title {
+        id, kind, name, year, poster: text_field(c, "poster")
+        rating: rating_tenths(text_field(c, "imdbRating")), genres
+    })
+}
+
+// ---- metadata
+
+pub fn parse_meta(body: [u8]) -> hematograph.core.Detail fails { Trouble } {
+    let c = std.json.Cursor.new(body)
+    ensure_object(c)?
+    let meta = (try c.opt_field("meta")).ok() ?? Option.None
+    let .Some(m) = meta else { fail .Unreadable }
+    let .Some(title) = one_title(m) else { fail .Unreadable }
+    let d = hematograph.core.Detail {
+        title
+        backdrop: text_field(m, "background")
+        synopsis: text_field(m, "description")
+        runtime: text_field(m, "runtime")
+        cast: string_list(m, "cast")
+        directors: names_field(m, "director")
+    }
+    elems(m, "videos") { v =>
+        if one_episode(v) is .Some(e) { d.episodes.push(e) }
+    }
+    d
+}
+
+priv fn one_episode(v: std.json.Cursor) -> Option<hematograph.core.Episode> {
+    let id = text_field(v, "id")
+    if id.is_empty() { return .None }
+    let shown = first_nonempty(v, "released", "firstAired")
+    let aired = if shown.len() >= 10 && shown.is_char_boundary(10) { shown[..10].clone() } else { shown }
+    let num = u64_field(v, "episode")
+    if num == 0 { num = u64_field(v, "number") }
+    .Some(hematograph.core.Episode {
+        id
+        season: u64_field(v, "season").to_u32()
+        number: num.to_u32()
+        name: first_nonempty(v, "name", "title")
+        aired
+        still: text_field(v, "thumbnail")
+        overview: first_nonempty(v, "overview", "description")
+    })
+}
+
+// ---- streams
+
+pub fn parse_streams(from: str, body: [u8]) -> Vec<hematograph.core.Source> fails { Trouble } {
+    let c = std.json.Cursor.new(body)
+    ensure_object(c)?
+    let out: Vec<hematograph.core.Source> = []
+    elems(c, "streams") { s =>
+        if one_stream(from, s) is .Some(src) { out.push(src) }
+    }
+    out
+}
+
+fn is_hex40(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn one_stream(from: str, s: std.json.Cursor) -> Option<hematograph.core.Source> {
+    let hash = std.text.lower(text_field(s, "infoHash"))
+    let url = text_field(s, "url")
+    let torrent = is_hex40(hash)
+    if !torrent && !url.starts_with("https://") { return .None }
+    let (label, about) = (text_field(s, "name"), first_nonempty(s, "title", "description"))
+    let file_name = ""
+    let size = 0u64
+    let hints = (try s.opt_field("behaviorHints")).ok() ?? Option.None
+    if hints is .Some(h) {
+        file_name = text_field(h, "filename")
+        size = u64_field(h, "videoSize")
+    }
+    if size == 0 { size = marked_size(about) }
+    // First line of the description often names the release better than the add-on label.
+    let lines = about.lines()
+    let display = label.replace("\n", " ")
+    if !lines.is_empty() && !lines[0].contains("💾") && !lines[0].trim().is_empty() { display = lines[0].trim().clone() }
+    if !file_name.is_empty() { display = file_name.clone() }
+    let facts = hematograph.core.SourceFacts.parse("${label} ${about} ${file_name}")
+    let trackers: Vec<str> = []
+    for raw in string_list(s, "sources") { if raw.starts_with("tracker:") { trackers.push(raw[8..].clone()) } }
+    let idx = (try s.opt_u64("fileIdx")).ok() ?? Option.None
+    let file: Option<u32> = match idx { .Some(n) => .Some(n.to_u32()), .None => .None }
+    .Some(hematograph.core.Source {
+        name: display, from: from.clone()
+        hash: if torrent { hash } else { "" }
+        file, file_name
+        url: if torrent { "" } else { url }
+        trackers, seeders: marked_seeders(about), bytes: size, facts
+    })
+}
+
+priv fn after_mark(s: str, mark: str) -> Option<str> {
+    let at = (try s.find(mark)).ok()
+    let .Some(pos) = at else { return .None }
+    let rest = s[pos + mark.len()..]
+    let words = std.text.split_whitespace(rest)
+    if words.is_empty() { .None } else { .Some(words[0].clone()) }
+}
+
+priv fn marked_seeders(s: str) -> Option<u32> {
+    let .Some(word) = after_mark(s, "👤") else { return .None }
+    let n: Option<u64> = try std.num.parse_u64(word)
+    if n is .Some(v) { .Some(v.to_u32()) } else { .None }
+}
+
+priv fn marked_size(s: str) -> u64 {
+    let .Some(word) = after_mark(s, "💾") else { return 0 }
+    let n = (try std.num.parse_f64(word)).ok() ?? 0.0
+    if n <= 0.0 || n > 1_000_000.0 { return 0 }
+    let low = std.text.lower(s)
+    let mult: f64 = if low.contains("${word} tb") { 1e12 } else if low.contains("${word} gb") { 1e9 } else if low.contains("${word} mb") { 1e6 } else { 0.0 }
+    (n * mult).to_u64()
+}
+
+// ---- subtitles
+
+pub fn parse_subtitles(body: [u8]) -> Vec<Caption> fails { Trouble } {
+    let c = std.json.Cursor.new(body)
+    ensure_object(c)?
+    let out: Vec<Caption> = []
+    elems(c, "subtitles") { s =>
+        let one = Caption { language: text_field(s, "lang"), url: text_field(s, "url"), name: first_nonempty(s, "subtitleFileName", "name") }
+        if one.url.starts_with("https://") && !one.language.is_empty() { out.push(one) }
+    }
+    out
+}

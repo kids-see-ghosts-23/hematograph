@@ -1,0 +1,113 @@
+/// As much of HTTP as two programs on one machine need to talk to each other.
+namespace hematograph.engine
+
+/// The first lines of a request or an answer.
+pub struct Head {
+    /// "GET /film.mp4 HTTP/1.1" or "HTTP/1.1 206 Partial Content".
+    pub first: str
+    priv fields: Vec<(str, str)>
+}
+
+/// Nobody who means well has more to say before the point.
+priv const LONGEST_HEAD: u64 = 32 * 1024
+
+/// Reads up to the empty line. What was read after it stays in rest. Nothing when the other side hung up or talks nonsense.
+pub fn Head.read(from: std.os.Fd, mut rest: std.bytes.Bytes) -> Option<Head> needs { std.sys.Net } {
+    loop {
+        if take_head(mut rest) is .Some(h) { return .Some(h) }
+        if rest.len() > LONGEST_HEAD { return .None }
+        let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(from, mut rest, 16 * 1024)
+        if got is .Err(_) | .Ok(0) { return .None }
+    }
+}
+
+/// The same, and it gives up as soon as keep says so.
+pub fn Head.read_while(from: std.os.Fd, mut rest: std.bytes.Bytes, keep: () -> bool) -> Option<Head> needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        if take_head(mut rest) is .Some(h) { return .Some(h) }
+        if rest.len() > LONGEST_HEAD || !ready(from, keep) { return .None }
+        let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(from, mut rest, 16 * 1024)
+        if got is .Err(_) | .Ok(0) { return .None }
+    }
+}
+
+/// The head at the front of rest, once all of it is there. What follows it stays.
+fn take_head(mut rest: std.bytes.Bytes) -> Option<Head> {
+    let .Some(end) = end_of_head(rest) else { return .None }
+    let text = std.text.from_utf8_lossy(rest.view_of()[..end])
+    let after = rest.view_of()[end + 4..].to_vec()
+    rest = std.bytes.Bytes.from_vec(move after)
+    .Some(Head.parse(text))
+}
+
+priv const GLANCE_NS: u64 = 100_000_000
+
+/// Waits until fd has something to read, or has hung up. False as soon as keep says it is not wanted any more.
+pub fn ready(fd: std.os.Fd, keep: () -> bool) -> bool needs { std.sys.Poll } {
+    let opened: Result<std.sys.Poller, std.sys.IoError> = try std.sys.Poll.open()
+    let .Ok(p) = opened else { return keep() }
+    let raw = fd.borrow().raw_fd()
+    let watched = (try std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))).is_ok()
+    let seen: Vec<std.sys.PollEvent> = []
+    let out = loop {
+        if !watched { break true }
+        if !keep() { break false }
+        seen.clear()
+        let woke: Result<u64, std.sys.IoError> = try std.sys.Poll.wait(mut p, mut seen, .Some(GLANCE_NS))
+        if woke is .Err(_) || !seen.is_empty() { break true }
+    }
+    let closed: Result<(), std.sys.IoError> = try std.sys.Poll.close(mut p)
+    out && closed.is_ok()
+}
+
+/// Whether the other side of fd has gone. It reads nothing.
+pub fn hung_up(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let opened: Result<std.sys.Poller, std.sys.IoError> = try std.sys.Poll.open()
+    let .Ok(p) = opened else { return false }
+    let seen: Vec<std.sys.PollEvent> = []
+    let raw = fd.borrow().raw_fd()
+    let watched = (try std.sys.Poll.register(mut p, raw, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))).is_ok()
+    let readable = watched && (try std.sys.Poll.wait(mut p, mut seen, .Some(0))) is .Ok(n) && n > 0
+    let closed: Result<(), std.sys.IoError> = try std.sys.Poll.close(mut p)
+    readable && closed.is_ok() && (try std.sys.Net.readable(fd)) is .Ok(0)
+}
+
+priv fn end_of_head(b: std.bytes.Bytes) -> Option<u64> {
+    let v = b.view_of()
+    if v.len() < 4 { return .None }
+    for i in 0..v.len() - 3 { if v[i] == '\r' && v[i + 1] == '\n' && v[i + 2] == '\r' && v[i + 3] == '\n' { return .Some(i) } }
+    .None
+}
+
+fn Head.parse(text: str) -> Head {
+    let lines = text.split("\r\n")
+    let h = Head { first: lines[0].clone(), fields: [] }
+    for i in 1..lines.len() {
+        if (try lines[i].find(":")) is .Ok(at) { h.fields.push((std.text.lower(lines[i][..at].clone().trim()), lines[i][at + 1..].clone().trim())) }
+    }
+    h
+}
+
+/// What a field says, whose name is written in small letters.
+pub fn Head.field(h: Head, name: str) -> Option<str> {
+    for (key, value) in h.fields { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// The number of an answer, or 0.
+pub fn Head.status(h: Head) -> u32 {
+    let words = h.first.split(" ")
+    if words.len() < 2 { return 0 }
+    ((try std.num.parse_u64(words[1])).ok() ?? 0).to_u32()
+}
+
+/// The method and the path of a request.
+pub fn Head.asks(h: Head) -> Option<(str, str)> {
+    let words = h.first.split(" ")
+    if words.len() == 3 { .Some((words[0].clone(), words[1].clone())) } else { .None }
+}
+
+pub fn Head.length(h: Head) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(h.field("content-length") ?? return .None)
+    n
+}

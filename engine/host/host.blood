@@ -1,0 +1,42 @@
+/// The other side: the process that is the engine. The app starts itself once more for it, and it ends when the app does.
+namespace hematograph.engine.host
+
+/// What the engine is told, in its own words.
+pub fn config_text(films: str) -> str {
+    let c = std.bytes.Bytes.new()
+    c.push_str("download_dir = ")
+    c.push_str(std.json.encode(films))
+    c.push_str("\napi_bind = \"127.0.0.1:7878\"\nstream_readahead_mib = 48\n")
+    c.to_str() ?? ""
+}
+
+/// Starts it. program is the app's own, and home a folder that only the engine uses.
+pub fn start(program: str, home: str, films: str) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let told = config_text(films)
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.make_dir_all(films)?
+    let config = std.path.join(home, "config.toml")
+    std.sys.Fs.write_atomic(config, std.bytes.of_str(told))?
+    let log: std.sys.Stream = .File { path: std.path.join(home, "engine.log"), append: false }
+    let cmd = std.sys.Command {
+        program: program.clone(), args: ["engine", config], cwd: home.clone(), stdout: log.clone(), stderr: .MergeStdout, timeout_ns: 0
+        env: .Some(["HOME=$home", "PATH=/usr/bin:/bin", "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}"])
+    }
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: log, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
+}
+
+/// Is the engine until the app is gone, and then ends the process.
+pub fn run(config: str) needs { hematograph.engine.Sockets, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process, std.tasks.Tasks, std.os.Libc, torr.sys.OsExt } {
+    let me = hematograph.engine.Engine.at(std.sys.Env.var("HOME") ?? "")
+    scope {
+        let watch = fork {
+            let nothing = std.bytes.Bytes.new()
+            while (try std.sys.Stdio.read_in(mut nothing)) is .Ok(n) && n > 0 { nothing.clear() }
+            if !me.stop() { std.sys.Stdio.eprintln("The engine had already stopped when the app went.") }
+        }
+        let ended: Result<(), std.sys.IoError> = try torr.http.run_daemon(config, torr.config.load_or_default(config), false, true)
+        if ended is .Err(why) { std.sys.Stdio.eprintln("The engine stopped: $why") }
+        std.os.exit(if ended is .Ok(_) { 0 } else { 1 })
+        std.tasks.Task.join_ok(move watch)
+    }
+}

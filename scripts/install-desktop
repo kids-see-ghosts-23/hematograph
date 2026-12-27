@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+BIN="$ROOT/build/hematograph"
+DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+
+if [ ! -x "$BIN" ]; then
+    echo "Hematograph is not built yet. Run ./scripts/linux first." >&2
+    exit 1
+fi
+
+mkdir -p "$DESKTOP_DIR" "$ICON_DIR"
+
+sed "s|^Exec=.*|Exec=$BIN|" "$ROOT/packaging/hematograph.desktop" \
+    > "$DESKTOP_DIR/hematograph.desktop"
+cp "$ROOT/packaging/hematograph.svg" "$ICON_DIR/hematograph.svg"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+fi
+
+echo "Installed Hematograph in the app drawer."
+echo "Desktop entry: $DESKTOP_DIR/hematograph.desktop"

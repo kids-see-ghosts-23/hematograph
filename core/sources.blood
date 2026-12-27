@@ -1,0 +1,157 @@
+/// Places a title can be watched from, and the order in which Play prefers them.
+namespace hematograph.core
+
+@derive(Eq, std.Json)
+pub struct Source {
+    /// Release name, on one line.
+    pub name: str
+    /// Add-on name that reported it.
+    pub from: str = ""
+    /// 40 lowercase hex characters for a torrent, empty for a direct address.
+    pub hash: str = ""
+    /// Which file of the torrent; the engine picks the largest video when unset.
+    pub file: Option<u32> = .None
+    pub file_name: str = ""
+    /// Direct playable address when there is no torrent.
+    pub url: str = ""
+    pub trackers: Vec<str> = []
+    pub seeders: Option<u32> = .None
+    pub bytes: u64 = 0
+    pub facts: SourceFacts = SourceFacts {}
+}
+
+@derive(Eq)
+pub struct Wants {
+    pub quality: Quality = .FullHD
+    pub speech: str = "eng"
+    pub order: Vec<str> = []
+    pub failed: Vec<str> = []
+    pub seconds: f64 = 0.0
+    pub speed: f64 = 0.0
+}
+
+pub fn Source.key(s: Source) -> str {
+    if s.hash.is_empty() { return s.url.clone() }
+    match s.file { .Some(n) => "${s.hash}/${n}", .None => s.hash.clone() }
+}
+
+pub fn Source.is_torrent(s: Source) -> bool { !s.hash.is_empty() }
+
+pub fn Source.unique(move all: Vec<Source>) -> Vec<Source> {
+    let out: Vec<Source> = []
+    for s in move all {
+        let key = s.key()
+        let found = out.find_index { o => o.key() == key }
+        match found {
+            .Some(i) => if out[i].seeders is .None && s.seeders is .Some(_) { out[i] = s }
+            .None => out.push(s)
+        }
+    }
+    out
+}
+
+pub fn Source.summary(s: Source) -> str {
+    let parts: Vec<str> = []
+    if s.facts.quality != .Unknown { parts.push(s.facts.quality.words()) }
+    match s.facts.origin { .Cam => parts.push("Filmed in a cinema"), .TV => parts.push("TV"), .Web => parts.push("WEB"), .Disc => parts.push("Disc"), .Unknown => {} }
+    if !s.facts.picture.words().is_empty() { parts.push(s.facts.picture.words()) }
+    if s.facts.hdr { parts.push("HDR") }
+    if s.facts.dubbed { parts.push("Dubbed") }
+    std.text.join(parts, " · ")
+}
+
+pub fn size_words(bytes: u64) -> str {
+    if bytes == 0 { return "" }
+    if bytes >= 1_000_000_000 { return "${bytes / 1_000_000_000}.${bytes / 100_000_000 % 10} GB" }
+    if bytes >= 1_000_000 { return "${bytes / 1_000_000} MB" }
+    "${bytes / 1000 + 1} KB"
+}
+
+/// How a source line reads on screen: "Filmed in 35mm · 1080p · 2.1 GB · 42 seeds".
+pub fn Source.line(s: Source) -> str {
+    let parts: Vec<str> = []
+    let sum = s.summary()
+    if !sum.is_empty() { parts.push(sum) }
+    if s.bytes > 0 { parts.push(size_words(s.bytes)) }
+    match s.seeders {
+        .Some(n) => if n > 0 { parts.push("${n} seeds") } else { parts.push("no seeds seen") }
+        .None => {}
+    }
+    std.text.join(parts, "  ·  ")
+}
+
+/// One number per criterion; smaller wins. Decided in order: failed, playable, dead, language, camera, thin swarm,
+/// wanted quality, trust, steady playback, picture richness for its size, swarm.
+priv fn rank_key(s: Source, w: Wants) -> [u64; 11] {
+    let failed: u64 = if w.failed.contains(s.key()) { 1 } else { 0 }
+    let unsupported: u64 = if s.facts.supported() && !s.facts.sample { 0 } else { 1 }
+    let dead: u64 = if s.seeders is .Some(0) { 1 } else { 0 }
+    let language: u64 = if s.facts.mentions_language(w.speech) && !s.facts.dubbed { 0 } else { 1 }
+    let camera: u64 = if s.facts.origin is .Cam { 1 } else { 0 }
+    let thin: u64 = if s.seeders is .Some(n) && n < 5 { 1 } else { 0 }
+    let quality: u64 = quality_distance(s.facts.quality, w.quality)
+    let trust: u64 = w.order.find_index { o => o == s.from } ?? w.order.len()
+    let smooth = s.runs_smooth(w)
+    let stop_start: u64 = if smooth { 0 } else { 1 }
+    let richness: u64 = if smooth { 10 - s.picture_richness(w) } else { 0 }
+    [failed, unsupported, dead, language, camera, thin, quality, trust, stop_start, richness, std.u64.MAX - s.crowd()]
+}
+
+priv fn quality_distance(has: Quality, want: Quality) -> u64 {
+    if has is .Unknown { return 8 }
+    let h = has.rank()
+    let w = want.rank()
+    if h <= w { w - h } else { 4 + h - w }
+}
+
+/// About how long a feature runs, for guesses before playback learns the real duration.
+priv const TYPICAL_SECONDS: f64 = 6600.0
+/// Conservative per-peer rate and unknown line rate, in bytes per second.
+priv const PER_PEER: f64 = 60_000.0
+priv const UNKNOWN_LINE: f64 = 3_000_000.0
+/// Fewer peers than this and playback may stall.
+priv const COMFORTABLE_PEERS: u32 = 40
+/// Desired download speed over playback bitrate.
+priv const HEADROOM: f64 = 2.5
+
+priv fn Source.rate(s: Source, w: Wants) -> f64 {
+    let duration = if w.seconds > 60.0 { w.seconds } else { TYPICAL_SECONDS }
+    s.bytes.to_f64() / duration
+}
+
+priv fn Source.runs_smooth(s: Source, w: Wants) -> bool {
+    let need = s.rate(w) * HEADROOM
+    if s.seeders is .Some(n) && n < COMFORTABLE_PEERS { return need <= w.speed && w.speed > 0.0 }
+    let swarm = match s.seeders {
+        .Some(n) => n.to_f64() * PER_PEER
+        .None => UNKNOWN_LINE
+    }
+    let line = if w.speed > 0.0 { w.speed } else { UNKNOWN_LINE }
+    need <= swarm && need <= line
+}
+
+priv fn Source.picture_richness(s: Source, w: Wants) -> u64 {
+    if s.bytes == 0 { return 3 }
+    let efficient = match s.facts.picture { .H265 => 1.7, .AV1 => 2.0, .VP9 => 1.5, _ => 1.0 }
+    let enough = match s.facts.quality { .UltraHD => 32.0, .FullHD => 11.0, .HD => 5.0, .SD => 2.0, .Unknown => 5.0 }
+    let mbit = s.rate(w) * 8.0 / 1e6 * efficient
+    (std.f64.clamp(mbit / enough, 0.0, 1.0) * 10.0 + 0.5).to_u64()
+}
+
+priv fn Source.crowd(s: Source) -> u64 {
+    let peers = (s.seeders ?? 0u32).to_u64()
+    let gigabytes = s.bytes / 1_000_000_000 + 1
+    peers * 100 / gigabytes
+}
+
+/// Put the source Play would choose first.
+pub fn Wants.rank(w: Wants, mut all: Vec<Source>) {
+    all.sort_by { a, b =>
+        let (ka, kb) = (rank_key(a, w), rank_key(b, w))
+        let answer: Ordering = .Equal
+        for i in 0..11u64 {
+            if ka[i] != kb[i] { answer = ka[i].cmp(kb[i]); break }
+        }
+        answer
+    }
+}

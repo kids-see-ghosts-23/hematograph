@@ -1,0 +1,64 @@
+/// Protocol parsing and address tests, with malformed input as well as real-world shapes.
+namespace hematograph.stremio
+
+priv fn bytes(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+test "addresses put the question in the path" {
+    let base = "https://addon.example"
+    assert manifest_url(base) == "https://addon.example/manifest.json"
+    assert meta_url(base, .Movie, "tt123") == "https://addon.example/meta/movie/tt123.json"
+    assert stream_url(base, .Series, "tt1:2:3") == "https://addon.example/stream/series/tt1:2:3.json"
+    assert subtitle_url(base, .Movie, "tt9") == "https://addon.example/subtitles/movie/tt9.json"
+    let list = Shown { base, kind: .Movie, id: "top", name: "Top", searches: true }
+    assert catalog_url(list, CatalogQuery {}) == "https://addon.example/catalog/movie/top.json"
+    assert catalog_url(list, CatalogQuery { search: "night of the living dead", skip: 25 }) == "https://addon.example/catalog/movie/top/search=night%20of%20the%20living%20dead&skip=25.json"
+    assert catalog_url(list, CatalogQuery { genre: "Sci-Fi" }) == "https://addon.example/catalog/movie/top/genre=Sci-Fi.json"
+}
+
+test "malformed manifests fail cleanly" {
+    assert (try parse_manifest("https://x", bytes("not json"))).is_err()
+    assert (try parse_manifest("https://x", bytes("[]"))).is_err()
+    assert (try parse_manifest("https://x", bytes("{}"))).is_err()
+    let good = parse_manifest("https://x", bytes("{\"name\":\"Cat\",\"resources\":[\"catalog\",\"streams\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Popular\",\"extra\":[{\"name\":\"search\",\"isRequired\":false},{\"name\":\"genre\",\"options\":[\"Drama\",\"Horror\"]}]}]}"))?
+    assert good.addon.name == "Cat" && !good.addon.streams && good.addon.catalogs && good.lists.len() == 1
+    assert good.lists[0].searches && good.lists[0].genres == ["Drama", "Horror"]
+}
+
+test "resource objects and required extras" {
+    let m = parse_manifest("https://a", bytes("{\"name\":\"Obj\",\"resources\":[{\"name\":\"stream\",\"types\":[\"movie\"]},\"subtitles\"],\"catalogs\":[{\"type\":\"series\",\"id\":\"skip\",\"extra\":[{\"name\":\"genre\",\"isRequired\":true}]},{\"type\":\"movie\",\"id\":\"ok\"}]}"))?
+    assert m.addon.streams && m.addon.subtitles && m.lists.len() == 1
+    assert m.lists[0].id == "ok" && m.lists[0].kind is .Movie && !m.lists[0].searches
+}
+
+test "catalog titles tolerate missing fields and web entities" {
+    let got = parse_catalog(bytes("{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Night &amp; Day\",\"releaseInfo\":\"1968\",\"imdbRating\":\"7.8\",\"genres\":[\"Horror\"],\"poster\":\"https://img/p.jpg\"},{\"id\":\"bad\"},{\"id\":\"tt2\",\"type\":\"series\",\"name\":\"Show\",\"year\":\"1999\",\"genre\":\"Drama\"}]}"))?
+    assert got.len() == 2
+    assert got[0].name == "Night & Day" && got[0].rating == 78 && got[0].genres == ["Horror"]
+    assert got[1].kind is .Series && got[1].year == "1999" && got[1].genres == ["Drama"]
+    assert (try parse_catalog(bytes("{}"))).is_ok()
+    assert (try parse_catalog(bytes("nope"))).is_err()
+}
+
+test "detail reads episodes and single-string directors" {
+    let body = "{\"meta\":{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"A Show\",\"background\":\"https://b.jpg\",\"description\":\"Words\",\"runtime\":\"45 min\",\"cast\":[\"One\",\"Two\"],\"director\":\"Jane Doe\",\"videos\":[{\"id\":\"tt1:1:1\",\"season\":1,\"episode\":1,\"name\":\"Pilot\",\"released\":\"2020-01-01T00:00:00.000Z\",\"overview\":\"Start\"},{\"id\":\"tt1:1:2\",\"season\":1,\"number\":2,\"title\":\"Second\",\"firstAired\":\"2020-01-08\"}]}}"
+    let d = parse_meta(bytes(body))?
+    assert d.title.name == "A Show" && d.backdrop == "https://b.jpg" && d.directors == ["Jane Doe"]
+    assert d.episodes.len() == 2 && d.episodes[0].aired == "2020-01-01" && d.episodes[1].name == "Second"
+    assert (try parse_meta(bytes("{\"meta\":null}"))).is_err()
+}
+
+test "streams parse torrents, direct urls and reject junk" {
+    let body = "{\"streams\":[{\"infoHash\":\"0123456789ABCDEF0123456789ABCDEF01234567\",\"fileIdx\":2,\"name\":\"Torrentio\\n1080p\",\"title\":\"Film 1080p BluRay x264\\n👤 42 💾 2.1 GB\",\"behaviorHints\":{\"filename\":\"Film.1080p.mkv\"},\"sources\":[\"tracker:udp://tracker.example:1337\"]},{\"url\":\"https://cdn.example/archive.mp4\",\"name\":\"Direct\",\"title\":\"An archive film\"},{\"infoHash\":\"short\",\"name\":\"bad\"},{\"url\":\"javascript:evil\",\"name\":\"bad too\"}]}"
+    let got = parse_streams("Torrentio", bytes(body))?
+    assert got.len() == 2
+    assert got[0].hash == "0123456789abcdef0123456789abcdef01234567" && got[0].file == .Some(2)
+    assert got[0].seeders == .Some(42) && got[0].facts.quality is .FullHD && got[0].trackers.len() == 1
+    assert got[1].url == "https://cdn.example/archive.mp4" && got[1].hash.is_empty() && got[1].file is .None
+    assert (try parse_streams("X", bytes("{\"streams\":5}"))).is_ok()
+    assert (try parse_streams("X", bytes("nope"))).is_err()
+}
+
+test "subtitles need a language and an https address" {
+    let got = parse_subtitles(bytes("{\"subtitles\":[{\"lang\":\"eng\",\"url\":\"https://s.example/a.vtt\",\"subtitleFileName\":\"English\"},{\"lang\":\"\",\"url\":\"https://s.example/b.vtt\"},{\"lang\":\"fre\",\"url\":\"http://insecure\"}]}"))?
+    assert got.len() == 1 && got[0].language == "eng" && got[0].name == "English"
+}

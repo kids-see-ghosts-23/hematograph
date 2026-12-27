@@ -1,0 +1,31 @@
+/// A connection to a socket in the file system.
+namespace hematograph.engine
+
+pub shareable extern service Sockets {
+    priv fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    priv fn connect(fd: i32, @ptr address: [u8], len: u32) -> i32 = "connect"
+    priv fn set_option(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 = "setsockopt"
+}
+
+/// A path has to fit into sockaddr_un, with a zero behind it. Linux has room for a few letters more.
+priv const LONGEST_PATH: u64 = if std.os.linux() { 107 } else { 103 }
+priv const ADDRESS_LEN: u64 = if std.os.linux() { 110 } else { 106 }
+
+/// Nothing when nobody listens there.
+fn dial(path: str) -> Option<std.os.Fd> needs { Sockets, std.sys.Net } {
+    if path.len() > LONGEST_PATH { return .None }
+    let address: Vec<u8> = Vec.with_capacity(ADDRESS_LEN)
+    if std.os.linux() { address.push(1); address.push(0) } else { address.push(ADDRESS_LEN.to_u8()); address.push(1) }
+    address.push_bytes(std.bytes.of_str(path))
+    address.resize_u8(ADDRESS_LEN, 0)
+    let raw = Sockets.socket(1, 1, 0)
+    if raw < 0 { return .None }
+    let fd = std.os.from_raw(raw)
+    let one: [u8; 4] = [1, 0, 0, 0]
+    let safe = std.os.linux() || Sockets.set_option(raw, std.os.SOL_SOCKET, std.os.SO_NOSIGPIPE, one, 4) == 0
+    if !safe || Sockets.connect(raw, address, ADDRESS_LEN.to_u32()) != 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(move fd)
+}

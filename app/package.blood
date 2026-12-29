@@ -2,7 +2,7 @@
 Package {
     name: "hematograph.app"
     entry: "hematograph.run"
-    caps: [.Clock, .Net, .Process, .Random, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "hematograph.core" }
         Dep { name: "hematograph.stremio" }

@@ -2,7 +2,16 @@
 namespace hematograph.core
 
 @derive(Copy, Eq, Show, std.Json)
-pub enum Look { Night, Paper }
+pub enum Look { System, Night, Paper }
+
+/// The next choice in the appearance cycle: follow the desktop, then force night or paper.
+pub fn Look.next(l: Look) -> Look {
+    match l { .System => .Night, .Night => .Paper, .Paper => .System }
+}
+
+pub fn Look.words(l: Look) -> str {
+    match l { .System => "SYSTEM", .Night => "NIGHT", .Paper => "PAPER" }
+}
 
 /// An add-on speaking Stremio's add-on protocol. `base` is the manifest root without /manifest.json.
 @derive(Eq, std.Json)
@@ -26,7 +35,7 @@ pub struct Settings {
     pub autoplay_next: bool = true
     /// 0..1.
     pub volume: f64 = 0.8
-    pub look: Look = .Night
+    pub look: Look = .System
     /// Empty means the app's own cache directory.
     pub download_dir: str = ""
     /// Disk budget for torrent downloads, in GB.

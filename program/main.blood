@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.Process } {
     let child: Option<std.sys.IoChild> = try {
         Option<std.sys.IoChild>.Some(hematograph.engine.host.start("/proc/self/exe", engine_home, films)?)
     } catch { _ => Option<std.sys.IoChild>.None }
-    let status = provide { ui.WindowHost, hematograph.web.Curl, hematograph.engine.Sockets, std.tasks.PoolTasks } { hematograph.run() }
+    let status = provide { ui.WindowHost, hematograph.web.Curl, hematograph.engine.Sockets, std.tasks.PoolTasks, std.sys.Threads.Live } { hematograph.run() }
     match move child { .Some(ch) => std.sys.IoChild.abort(move ch), .None => {} }
     status
 }

@@ -4,6 +4,9 @@ namespace hematograph
 pub enum Msg {
     Search(str)
     Submit
+    SubmitAt(u64)
+    ClearSearch
+    Pump
     Home
     Library
     Settings
@@ -18,6 +21,51 @@ pub enum Msg {
     ToggleAutoplay
     ToggleLook
     ClearHistory
+    RetryHome
+    ThemeTick
+    Filter(u8)
+    DismissNotice
+}
+
+enum Job {
+    Trending
+    Search { q: str, gen: u64 }
+    Detail { title: hematograph.core.Title, gen: u64 }
+    Sources { title: hematograph.core.Title, video: str, gen: u64 }
+}
+
+enum Event {
+    Home { items: Vec<hematograph.core.Title> }
+    Search { items: Vec<hematograph.core.Title>, gen: u64 }
+    Detail { detail: Option<hematograph.core.Detail>, gen: u64, title_id: str }
+    Sources { items: Vec<hematograph.core.Source>, gen: u64, title_id: str, video: str }
+    Poster { item: Poster }
+    PlaybackNotice { text: str }
+    PlaybackDone { title: hematograph.core.Title, video: str, label: str, position: f64, ok: bool, message: str }
+}
+
+struct PlayReq {
+    source: hematograph.core.Source
+    title: hematograph.core.Title
+    video: str
+    label: str
+    position: f64
+}
+
+@derive(Copy, Eq)
+struct SysColors {
+    ok: bool = false
+    dark: bool = true
+    bg: u32 = 0x090A0C
+    surface: u32 = 0x101216
+    raised: u32 = 0x171A20
+    hover: u32 = 0x232730
+    border: u32 = 0x20242C
+    text: u32 = 0xF4F1EA
+    muted: u32 = 0xA5A7A8
+    faint: u32 = 0x6D7076
+    accent: u32 = 0xE7B24A
+    accent_ink: u32 = 0x1A1407
 }
 
 @derive(Eq)
@@ -44,30 +92,136 @@ pub struct State {
     settings: hematograph.core.Settings = hematograph.core.Settings {}
     section: str = "HOME"
     return_section: str = "HOME"
+    filter: u8 = 0
     notice: str = ""
-    theme: ui.tokens.Theme = ui.tokens.Theme.Dark
+    sys: SysColors = SysColors {}
     font_ready: bool = false
+
+    home_loading: bool = false
+    search_loading: bool = false
+    detail_loading: bool = false
+    sources_loading: bool = false
+    play_busy: bool = false
+
+    search_gen: u64 = 0
+    detail_gen: u64 = 0
+    sources_gen: u64 = 0
+    search_tick: u64 = 0
+    last_search: str = ""
+
+    pending: u64 = 0
+    jobs_out: Vec<Job> = []
+    posters_out: Vec<hematograph.core.Title> = []
+    plays_out: Vec<PlayReq> = []
 }
 
-fn catalog() -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
-    let all: Vec<hematograph.core.Title> = []
-    for kind in [hematograph.core.Kind.Movie, hematograph.core.Kind.Series] {
-        let shown = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top" }
-        let reply = hematograph.web.get(hematograph.stremio.catalog_url(shown, hematograph.stremio.CatalogQuery {}), 8 * 1024 * 1024, 25) catch { _ => continue }
-        let got = hematograph.stremio.parse_catalog(reply.body) catch { _ => continue }
-        for t in move got { if (all.find_index { x => x.id == t.id }) is .None { all.push(t) } }
-    }
-    all
+@derive(Copy)
+struct Palette {
+    bg: ui.Color
+    surface: ui.Color
+    raised: ui.Color
+    hover: ui.Color
+    border: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    accent_ink: ui.Color
+    shadow: ui.Color
 }
-fn search(q: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
-    let all: Vec<hematograph.core.Title> = []
-    for kind in [hematograph.core.Kind.Movie, hematograph.core.Kind.Series] {
-        let shown = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top", searches: true }
-        let reply = hematograph.web.get(hematograph.stremio.catalog_url(shown, hematograph.stremio.CatalogQuery { search: q.clone() }), 8 * 1024 * 1024, 25) catch { _ => continue }
-        let got = hematograph.stremio.parse_catalog(reply.body) catch { _ => continue }
-        for t in move got { if (all.find_index { x => x.id == t.id }) is .None { all.push(t) } }
+
+@derive(Copy)
+struct Skin {
+    p: Palette
+    root: ui.StyleId
+    top: ui.StyleId
+    side: ui.StyleId
+    page: ui.StyleId
+    card: ui.StyleId
+    card_plain: ui.StyleId
+    poster: ui.StyleId
+    ghost: ui.StyleId
+    ghost_line: ui.StyleId
+    ghost_row: ui.StyleId
+    nav: ui.StyleId
+    nav_on: ui.StyleId
+    button: ui.StyleId
+    primary: ui.StyleId
+    ghost_btn: ui.StyleId
+    brand: ui.StyleId
+    field: ui.StyleId
+    heading: ui.StyleId
+    title_big: ui.StyleId
+    section: ui.StyleId
+    sub: ui.StyleId
+    name: ui.StyleId
+    meta: ui.StyleId
+    accent_text: ui.StyleId
+    faint_text: ui.StyleId
+    side_label: ui.StyleId
+    group: ui.StyleId
+    group_row: ui.StyleId
+    banner: ui.StyleId
+    chip: ui.StyleId
+    chip_on: ui.StyleId
+    ep: ui.StyleId
+    ep_on: ui.StyleId
+    src_row: ui.StyleId
+    src_best: ui.StyleId
+    badge: ui.StyleId
+    bar: ui.StyleId
+    progress_track: ui.StyleId
+    progress_fill: ui.StyleId
+}
+
+fn merge_titles(a: Vec<hematograph.core.Title>, b: Vec<hematograph.core.Title>) -> Vec<hematograph.core.Title> {
+    let out: Vec<hematograph.core.Title> = []
+    for t in a { out.push(t.clone()) }
+    for t in b {
+        let found = false
+        for x in out { if x.id == t.id { found = true; break } }
+        if !found { out.push(t.clone()) }
     }
-    all
+    out
+}
+fn catalog_kind(move kind: hematograph.core.Kind) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
+    let shown = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top" }
+    let reply = hematograph.web.get(hematograph.stremio.catalog_url(shown, hematograph.stremio.CatalogQuery {}), 8 * 1024 * 1024, 25) catch { _ => return [] }
+    hematograph.stremio.parse_catalog(reply.body) catch { _ => [] }
+}
+fn catalog() -> Vec<hematograph.core.Title> needs { hematograph.web.Curl, std.sys.Threads } {
+    match std.sys.Thread.spawn(hematograph.core.Kind.Series, std.sys.Thread.Options { name: .Some("hematograph-catalog") }, catalog_kind) {
+        .Ok(t) => {
+            let movies = catalog_kind(hematograph.core.Kind.Movie)
+            let series = std.sys.Thread.join(move t)
+            merge_titles(movies, series)
+        }
+        .Err(_) => {
+            let movies = catalog_kind(hematograph.core.Kind.Movie)
+            let series = catalog_kind(hematograph.core.Kind.Series)
+            merge_titles(movies, series)
+        }
+    }
+}
+fn search_kind(move arg: (str, hematograph.core.Kind)) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
+    let (q, kind) = arg
+    let shown = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top", searches: true }
+    let reply = hematograph.web.get(hematograph.stremio.catalog_url(shown, hematograph.stremio.CatalogQuery { search: q }), 8 * 1024 * 1024, 25) catch { _ => return [] }
+    hematograph.stremio.parse_catalog(reply.body) catch { _ => [] }
+}
+fn search(q: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl, std.sys.Threads } {
+    match std.sys.Thread.spawn((q.clone(), hematograph.core.Kind.Series), std.sys.Thread.Options { name: .Some("hematograph-search") }, search_kind) {
+        .Ok(t) => {
+            let movies = search_kind((q.clone(), hematograph.core.Kind.Movie))
+            let series = std.sys.Thread.join(move t)
+            merge_titles(movies, series)
+        }
+        .Err(_) => {
+            let movies = search_kind((q.clone(), hematograph.core.Kind.Movie))
+            let series = search_kind((q.clone(), hematograph.core.Kind.Series))
+            merge_titles(movies, series)
+        }
+    }
 }
 fn sources_for(title: hematograph.core.Title, video: str) -> Vec<hematograph.core.Source> needs { hematograph.web.Curl } {
     let id = if video.is_empty() { title.id.clone() } else { video }
@@ -78,15 +232,143 @@ fn detail_for(title: hematograph.core.Title) -> Option<hematograph.core.Detail> 
     let reply = hematograph.web.get(hematograph.stremio.meta_url("https://v3-cinemeta.strem.io", title.kind, title.id), 8 * 1024 * 1024, 25) catch { _ => return .None }
     (try hematograph.stremio.parse_meta(reply.body)).ok()
 }
-fn poster(move t: hematograph.core.Title) -> Poster needs { hematograph.web.Curl } {
-    if t.poster.is_empty() { return Poster { key: t.id, failed: true } }
-    let reply = hematograph.web.get(t.poster, 4 * 1024 * 1024, 15) catch { _ => return Poster { key: t.id, failed: true } }
-    let decoded = image.decode(reply.body, image.Caps { max_pixels: 1_000_000 }) catch { _ => return Poster { key: t.id, failed: true } }
-    let scaled = if decoded.w > 180u32 {
-        let h = std.num.max((decoded.h.to_u64() * 180u64 / decoded.w.to_u64()).to_u32(), 1u32)
-        image.resample(decoded, 180u32, h, .Lanczos) catch { _ => return Poster { key: t.id, failed: true } }
+fn fetch_poster_bytes(t: hematograph.core.Title) -> Option<Vec<u8>> needs { hematograph.web.Curl } {
+    if t.poster.is_empty() { return .None }
+    let reply = hematograph.web.get(t.poster, 4 * 1024 * 1024, 8) catch { _ => return .None }
+    if reply.body.is_empty() { return .None } else { .Some(reply.body) }
+}
+fn decode_poster(key: str, bytes: Vec<u8>) -> Poster {
+    let decoded = image.decode(bytes, image.Caps { max_pixels: 1_000_000 }) catch { _ => return Poster { key: key.clone(), failed: true } }
+    let scaled = if decoded.w > 220u32 {
+        let h = std.num.max((decoded.h.to_u64() * 220u64 / decoded.w.to_u64()).to_u32(), 1u32)
+        image.resample(decoded, 220u32, h, .Lanczos) catch { _ => return Poster { key: key.clone(), failed: true } }
     } else { decoded }
-    Poster { key: t.id, pixels: scaled.pixels, width: scaled.w.to_u64(), height: scaled.h.to_u64() }
+    Poster { key: key.clone(), pixels: scaled.pixels, width: scaled.w.to_u64(), height: scaled.h.to_u64() }
+}
+fn poster_cache_path(dir: str, key: str) -> str { "${dir}/${key.replace("/", "_")}.img" }
+
+fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs, std.sys.Threads } {
+    let (jobs, out, home_cache) = arg
+    loop {
+        let next: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(job) = next else { break }
+        let event = match move job {
+            Job.Trending => {
+                let items = catalog()
+                if !items.is_empty() { write_home_cache(home_cache.clone(), items.clone()) }
+                Event.Home { items }
+            }
+            Job.Search { q, gen } => Event.Search { items: search(q), gen }
+            Job.Detail { title, gen } => Event.Detail { detail: detail_for(title.clone()), gen, title_id: title.id }
+            Job.Sources { title, video, gen } => Event.Sources { items: sources_for(title.clone(), video.clone()), gen, title_id: title.id, video }
+        }
+        let _ = std.sync.Sink.send(out, move event)
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move jobs)
+    0u64
+}
+
+fn poster_worker(move arg: (std.sync.Channel<hematograph.core.Title>, std.sync.Sink<Event>, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs } {
+    let (jobs, out, cache_dir) = arg
+    loop {
+        let next: Option<hematograph.core.Title> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(title) = next else { break }
+        let item = if title.poster.is_empty() {
+            Poster { key: title.id.clone(), failed: true }
+        } else {
+            let file = poster_cache_path(cache_dir.clone(), title.id.clone())
+            let cached: Vec<u8> = std.sys.Fs.read(file.clone()) catch { _ => [] }
+            if !cached.is_empty() {
+                decode_poster(title.id.clone(), cached)
+            } else {
+                let fetched = fetch_poster_bytes(title.clone())
+                if fetched is .Some(b) {
+                    let _ = std.sys.Fs.write_atomic(file, b.clone()) catch { _ => {} }
+                    decode_poster(title.id.clone(), b)
+                } else {
+                    Poster { key: title.id.clone(), failed: true }
+                }
+            }
+        }
+        let _ = std.sync.Sink.send(out, Event.Poster { item })
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move jobs)
+    0u64
+}
+
+fn launch_mpv(url: str, position: f64) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("mpv")
+    cmd.args.push("--force-window=yes")
+    if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
+    cmd.args.push(url.clone())
+    let _ = std.sys.Process.run(cmd) catch { _ => return false }
+    true
+}
+
+fn play_done(out: std.sync.Sink<Event>, title: hematograph.core.Title, video: str, label: str, position: f64, ok: bool, message: str) {
+    let _ = std.sync.Sink.send(out, Event.PlaybackDone { title: title.clone(), video: video.clone(), label: label.clone(), position, ok, message: message.clone() })
+}
+
+fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+    let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Preparing playback..." })
+    if job.source.url.is_empty() {
+        let engine = hematograph.engine.Engine.at(engine_home)
+        if !engine.is_up() {
+            play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, false, "Engine is not running.")
+            return
+        }
+        let got = (try engine.add(job.source.clone(), 10000)).ok()
+        let .Some(torrent) = got else {
+            play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, false, "Could not start torrent.")
+            return
+        }
+        let hash = torrent.info_hash.clone()
+        let picked = torrent.film()
+        if picked is .None {
+            let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Buffering torrent..." })
+        }
+        let tries: u64 = 0
+        while picked is .None && tries < 120 {
+            std.sys.Clock.sleep(std.time.millis(250))
+            let cur = (try engine.torrent(hash.clone())).ok()
+            if cur is .Some(c) {
+                picked = c.film()
+                if c.state == "error" {
+                    play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, false, "Torrent failed.")
+                    return
+                }
+            }
+            tries += 1
+        }
+        let .Some(f) = picked else {
+            play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, false, "No playable video found in torrent.")
+            return
+        }
+        let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
+        let url = "http://127.0.0.1:7878/api/v1/torrents/${hash}/stream/${f.index}"
+        let ok = launch_mpv(url, job.position)
+        let msg = if ok { "Playback finished." } else { "Could not open the player." }
+        play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
+    } else {
+        let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
+        let ok = launch_mpv(job.source.url.clone(), job.position)
+        let msg = if ok { "Playback finished." } else { "Could not open the player." }
+        play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
+    }
+}
+
+fn playback_worker(move arg: (std.sync.Channel<PlayReq>, std.sync.Sink<Event>, str)) -> u64 needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+    let (jobs, out, engine_home) = arg
+    loop {
+        let next: Option<PlayReq> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(job) = next else { break }
+        run_playback(move job, out, engine_home.clone())
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move jobs)
+    0u64
 }
 
 fn path(name: str) -> str needs { std.sys.Env } {
@@ -100,6 +382,15 @@ fn load_library() -> hematograph.core.Library needs { std.sys.Env, std.sys.Fs } 
 fn load_settings() -> hematograph.core.Settings needs { std.sys.Env, std.sys.Fs } {
     let b = std.sys.Fs.read_regular_bounded(path("settings"), 4 * 1024 * 1024) catch { _ => return hematograph.core.Settings {} }
     (try std.json.decode<hematograph.core.Settings>(std.text.from_utf8_lossy(b))).ok() ?? hematograph.core.Settings {}
+}
+fn load_home() -> Vec<hematograph.core.Title> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let file = "${home}/.cache/hematograph/home.json"
+    let b = std.sys.Fs.read_regular_bounded(file, 8 * 1024 * 1024) catch { _ => return [] }
+    (try std.json.decode<Vec<hematograph.core.Title>>(std.text.from_utf8_lossy(b))).ok() ?? []
+}
+fn write_home_cache(file: str, items: Vec<hematograph.core.Title>) needs { std.sys.Fs } {
+    let _ = std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.encode(items))) catch { _ => return }
 }
 fn save_library(l: hematograph.core.Library) needs { std.sys.Env, std.sys.Fs } {
     let h = std.sys.Env.var("HOME") ?? ""
@@ -121,280 +412,998 @@ fn poster_id(s: State, id: str) -> Option<ui.ImageId> {
     for p in s.posters { if p.key == id && !p.id.is_none() { return .Some(p.id) } }
     .None
 }
-fn ensure_poster(mut s: State, t: hematograph.core.Title) needs { hematograph.web.Curl } {
-    let has = (s.posters.find_index { p => p.key == t.id }) is .Some(_)
-    if !has { s.posters.push(poster(t.clone())) }
+fn ensure_poster(mut s: State, t: hematograph.core.Title) {
+    if t.poster.is_empty() { return }
+    for p in s.posters { if p.key == t.id { return } }
+    s.posters.push(Poster { key: t.id.clone() })
+    s.posters_out.push(t.clone())
+    s.pending += 1
 }
-fn ensure_posters(mut s: State, items: Vec<hematograph.core.Title>) needs { hematograph.web.Curl } {
-    for t in items { ensure_poster(mut s, t.clone()) }
+fn ensure_posters(mut s: State, items: Vec<hematograph.core.Title>) {
+    let missing: Vec<hematograph.core.Title> = []
+    for t in items {
+        if t.poster.is_empty() { continue }
+        let known = false
+        for p in s.posters { if p.key == t.id { known = true; break } }
+        if !known { missing.push(t.clone()) }
+    }
+    for t in missing { ensure_poster(mut s, t) }
+}
+fn ensure_library_posters(mut s: State) {
+    let saved = s.library.saved_titles()
+    ensure_posters(mut s, saved)
+    let cont = s.library.continue_watching()
+    for g in cont { ensure_poster(mut s, g.title.clone()) }
+    let hist = s.library.history()
+    let end = std.num.min(hist.len(), 12u64)
+    for i in 0..end { ensure_poster(mut s, hist[i].title.clone()) }
+}
+fn detail_facts(d: hematograph.core.Detail) -> str {
+    let parts: Vec<str> = []
+    if !d.runtime.is_empty() { parts.push(d.runtime.clone()) }
+    if !d.directors.is_empty() {
+        let names: Vec<str> = []
+        let end = std.num.min(d.directors.len(), 2u64)
+        for i in 0..end { names.push(d.directors[i].clone()) }
+        let joined = std.text.join(names, ", ")
+        parts.push("Directed by ${joined}")
+    }
+    if !d.cast.is_empty() {
+        let names: Vec<str> = []
+        let end = std.num.min(d.cast.len(), 3u64)
+        for i in 0..end { names.push(d.cast[i].clone()) }
+        let joined = std.text.join(names, ", ")
+        parts.push("With ${joined}")
+    }
+    std.text.join(parts, " · ")
 }
 
-fn system_theme() -> ui.tokens.Theme needs { std.sys.Env, std.sys.Process } {
+fn hex_digit(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() }
+    else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10u32 }
+    else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10u32 }
+    else { 0u32 }
+}
+fn parse_hex(s: str) -> Option<u32> {
+    let t = s.trim()
+    let off = if t.len() > 0u64 && t.byte(0) == '"' { 1u64 } else { 0u64 }
+    if t.len() > off && t.byte(off) == '#' { off += 1u64 }
+    if t.len() < off + 6u64 { return .None }
+    let r = hex_digit(t.byte(off)) * 16u32 + hex_digit(t.byte(off + 1u64))
+    let g = hex_digit(t.byte(off + 2u64)) * 16u32 + hex_digit(t.byte(off + 3u64))
+    let b = hex_digit(t.byte(off + 4u64)) * 16u32 + hex_digit(t.byte(off + 5u64))
+    .Some((r << 16) | (g << 8) | b)
+}
+fn mix_hex(a: u32, b: u32, pct: u32) -> u32 {
+    let ar = (a >> 16) & 255u32; let ag = (a >> 8) & 255u32; let ab = a & 255u32
+    let br = (b >> 16) & 255u32; let bg = (b >> 8) & 255u32; let bb = b & 255u32
+    let r = (ar * (100u32 - pct) + br * pct + 50u32) / 100u32
+    let g = (ag * (100u32 - pct) + bg * pct + 50u32) / 100u32
+    let bl = (ab * (100u32 - pct) + bb * pct + 50u32) / 100u32
+    (r << 16) | (g << 8) | bl
+}
+fn luma(c: u32) -> u32 {
+    let r = (c >> 16) & 255u32; let g = (c >> 8) & 255u32; let b = c & 255u32
+    (r * 299u32 + g * 587u32 + b * 114u32) / 1000u32
+}
+fn omarchy_colors() -> Option<SysColors> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let file = "${home}/.local/state/omarchy/current/theme/colors.toml"
+    let bytes = std.sys.Fs.read_regular_bounded(file, 64 * 1024) catch { _ => return .None }
+    let text = std.text.from_utf8_lossy(bytes)
+    let mode_light = false; let mode_dark = false
+    let bg = 0u32; let fg = 0u32; let accent = 0u32; let muted = 0u32
+    let has_bg = false; let has_fg = false; let has_accent = false; let has_muted = false
+    for line in std.text.split(text, "\n") {
+        let l = std.text.trim(line).clone()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let eq = std.text.split(l, "=")
+        if eq.len() < 2 { continue }
+        let key = std.text.trim(eq[0]).clone()
+        for w in std.text.split_whitespace(eq[1]) {
+            if key == "mode" || key == "theme_type" {
+                let lower = std.text.lower(w)
+                if lower.contains("light") { mode_light = true }
+                else if lower.contains("dark") { mode_dark = true }
+            } else if key == "background" {
+                if parse_hex(w) is .Some(x) { bg = x; has_bg = true }
+            } else if key == "foreground" {
+                if parse_hex(w) is .Some(x) { fg = x; has_fg = true }
+            } else if key == "accent" {
+                if parse_hex(w) is .Some(x) { accent = x; has_accent = true }
+            } else if key == "muted" {
+                if parse_hex(w) is .Some(x) { muted = x; has_muted = true }
+            }
+            break
+        }
+    }
+    if !has_bg || !has_fg { return .None }
+    let dark = if mode_light { false } else if mode_dark { true } else { luma(bg) < 128u32 }
+    let surface = if dark { mix_hex(bg, fg, 6u32) } else { mix_hex(bg, 0xFFFFFFu32, 65u32) }
+    let raised = if dark { mix_hex(bg, fg, 11u32) } else { mix_hex(bg, fg, 5u32) }
+    let hover = if dark { mix_hex(bg, fg, 17u32) } else { mix_hex(bg, fg, 11u32) }
+    let border = if dark { mix_hex(bg, fg, 15u32) } else { mix_hex(bg, fg, 14u32) }
+    let mu = if has_muted { muted } else { mix_hex(bg, fg, 58u32) }
+    let faint = mix_hex(bg, mu, 60u32)
+    let acc = if has_accent { accent } else { 0xB4532Au32 }
+    let ink = if luma(acc) > 155u32 { bg } else { 0xFFFFFFu32 }
+    .Some(SysColors { ok: true, dark, bg, surface, raised, hover, border, text: fg, muted: mu, faint, accent: acc, accent_ink: ink })
+}
+fn gsettings_is_dark() -> bool needs { std.sys.Process } {
     let c = std.sys.command("gsettings")
     c.args.push("get"); c.args.push("org.gnome.desktop.interface"); c.args.push("color-scheme")
     let out = (try std.sys.Process.run(c)).ok()
     if out is .Some(o) {
         let text = std.text.lower(std.text.from_utf8_lossy(o.stdout))
-        if text.contains("prefer-light") { return .Light }
-        if text.contains("prefer-dark") { return .Dark }
+        if text.contains("prefer-light") { return false }
+        if text.contains("prefer-dark") { return true }
     }
     let g = std.sys.command("gsettings")
     g.args.push("get"); g.args.push("org.gnome.desktop.interface"); g.args.push("gtk-theme")
     let out2 = (try std.sys.Process.run(g)).ok()
     if out2 is .Some(o) {
         let text = std.text.lower(std.text.from_utf8_lossy(o.stdout))
-        if text.contains("light") { return .Light }
+        if text.contains("light") { return false }
     }
-    .Dark
+    true
+}
+fn system_colors() -> SysColors needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if omarchy_colors() is .Some(sc) { return sc }
+    if gsettings_is_dark() { return SysColors {} }
+    SysColors {
+        ok: true, dark: false, bg: 0xF4F1EA, surface: 0xFFFDF8, raised: 0xEDE8DC,
+        hover: 0xE0D9CA, border: 0xD8D0C0, text: 0x1A1A18, muted: 0x66635B,
+        faint: 0x969187, accent: 0xB4532A, accent_ink: 0xFFFDF8,
+    }
 }
 fn effective_theme(s: State) -> ui.tokens.Theme {
-    match s.settings.look { .Night => .Dark, .Paper => .Light, .System => s.theme }
+    match s.settings.look {
+        .Night => .Dark
+        .Paper => .Light
+        .System => if s.sys.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    }
 }
 fn color(x: u32) -> ui.Color { ui.Color.from_rgb(x, 1.0) }
-fn font(n: f32, face: u8) -> ui.Font { ui.Font { size_pt: n, face, explicit_face: false, line_height: n * 1.35 } }
-
-fn launch_mpv(url: str, position: f64) needs { std.sys.Process } {
-    let cmd = std.sys.command("mpv")
-    cmd.args.push("--force-window=yes")
-    if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
-    cmd.args.push(url.clone())
-    let _ = (try std.sys.Process.run(cmd)).ok()
+fn mono_face(face: u8) -> u8 {
+    if face == ui.FACE_BOLD || face == ui.FACE_SEMIBOLD { ui.FACE_USER + 2u8 }
+    else if face == ui.FACE_MEDIUM { ui.FACE_USER + 1u8 }
+    else { ui.FACE_USER }
 }
+fn font(n: f32, face: u8) -> ui.Font { ui.Font.sized(n, mono_face(face)) }
 
-fn play_source(mut s: State, source: hematograph.core.Source) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
-    let .Some(t) = s.selected.clone() else { return }
-    let (video, label) = if s.selected_episode is .Some(e) { (e.id.clone(), e.tag()) } else { (t.id.clone(), "") }
-    let pos = s.library.resume_position(t.id, video.clone())
-    s.notice = "Preparing playback..."
-    if source.url.is_empty() {
-        let home = std.sys.Env.var("HOME") ?? ""
-        let engine = hematograph.engine.Engine.at("${home}/.local/share/hematograph/engine")
-        if !engine.is_up() { s.notice = "Engine is not running."; return }
-        let got = (try engine.add(source.clone(), 10000)).ok()
-        let .Some(torrent) = got else { s.notice = "Could not start torrent."; return }
-        let file = torrent.film()
-        let hash = torrent.info_hash.clone()
-        let tries: u64 = 0
-        let picked = file
-        while picked is .None && tries < 60 {
-            std.sys.Clock.sleep(std.time.millis(500))
-            let cur = (try engine.torrent(hash.clone())).ok()
-            if cur is .Some(c) {
-                picked = c.film()
-                if c.state == "error" { s.notice = "Torrent failed."; return }
-            }
-            tries += 1
+fn palette(s: State) -> Palette {
+    if s.settings.look is .System {
+        let c = s.sys
+        Palette {
+            bg: color(c.bg)
+            surface: color(c.surface)
+            raised: color(c.raised)
+            hover: color(c.hover)
+            border: color(c.border)
+            text: color(c.text)
+            muted: color(c.muted)
+            faint: color(c.faint)
+            accent: color(c.accent)
+            accent_ink: color(c.accent_ink)
+            shadow: color(c.bg)
         }
-        let .Some(f) = picked else { s.notice = "No playable video found in torrent."; return }
-        let url = "http://127.0.0.1:7878/api/v1/torrents/${hash}/stream/${f.index}"
-        launch_mpv(url, pos)
-        s.library.note(t, hematograph.core.Watch { video, label, position: pos, at: std.time.wall_ns() / 1_000_000_000 })
-        save_library(s.library.clone())
-        s.notice = "Playback finished."
+    } else if s.settings.look is .Paper {
+        Palette {
+            bg: color(0xF4F1EA)
+            surface: color(0xFFFDF8)
+            raised: color(0xEDE8DC)
+            hover: color(0xE0D9CA)
+            border: color(0xD8D0C0)
+            text: color(0x1A1A18)
+            muted: color(0x66635B)
+            faint: color(0x969187)
+            accent: color(0xB4532A)
+            accent_ink: color(0xFFFDF8)
+            shadow: color(0x1A1D23)
+        }
     } else {
-        launch_mpv(source.url.clone(), pos)
-        s.library.note(t, hematograph.core.Watch { video, label, position: pos, at: std.time.wall_ns() / 1_000_000_000 })
-        save_library(s.library.clone())
-        s.notice = "Playback finished."
+        Palette {
+            bg: color(0x090A0C)
+            surface: color(0x101216)
+            raised: color(0x171A20)
+            hover: color(0x232730)
+            border: color(0x20242C)
+            text: color(0xF4F1EA)
+            muted: color(0xA5A7A8)
+            faint: color(0x6D7076)
+            accent: color(0xE7B24A)
+            accent_ink: color(0x1A1407)
+            shadow: color(0x000000)
+        }
     }
 }
 
-fn card(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, i: u64, style: ui.StyleId, quiet: ui.StyleId) {
-    v.col_ix(i, ui.Box { w: .Fill, min_w: 145.0, max_w: 215.0, h: .Fixed { pt: 320.0 }, gap: 8.0, style }) { mut v =>
+fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
+    let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text), font: font(13.0, ui.FACE_REGULAR) })
+    let top = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.xy(26.0, 16.0), border_w: 1.0, border: .Some(p.border) })
+    let side = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.xy(14.0, 20.0), border_w: 1.0, border: .Some(p.border) })
+    let page = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, animate: true })
+    let card = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .Some(p.border)
+        hover_border: .Some(p.accent.with_alpha(0.7))
+        radius: 16.0
+        pad: ui.Insets.all(10.0)
+        animate: true
+        fade_enter: true
+        enter_dy: 5.0
+    })
+    let card_plain = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 16.0
+        pad: ui.Insets.all(10.0)
+    })
+    let poster = v.style(ui.Style { bg: .Some(p.raised), radius: 11.0, clip_children: true, fade_enter: true, animate: true })
+    let ghost = v.style(ui.Style { bg: .Some(p.raised), radius: 11.0 })
+    let ghost_line = v.style(ui.Style { bg: .Some(p.raised), radius: 5.0 })
+    let ghost_row = v.style(ui.Style { bg: .Some(p.surface), radius: 12.0, border_w: 1.0, border: .Some(p.border) })
+    let nav_base = ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .None
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        font: font(12.5, ui.FACE_MEDIUM)
+        text_align: .Some(ui.TextAlign.Left)
+        animate: true
+    }
+    let nav = v.style(nav_base)
+    let nav_on = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.14))
+        hover_bg: .Some(p.accent.with_alpha(0.20))
+        pressed_bg: .Some(p.accent.with_alpha(0.24))
+        border: .Some(p.accent.with_alpha(0.45))
+        color: .Some(p.accent)
+        hover_color: .Some(p.accent)
+        pressed_color: .Some(p.accent)
+        ..nav_base
+    })
+    let button = v.style(ui.Style {
+        bg: .Some(p.raised)
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.accent)
+        border_w: 1.0
+        border: .Some(p.border)
+        hover_border: .Some(p.accent.with_alpha(0.45))
+        color: .Some(p.text)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.accent_ink)
+        radius: 9.0
+        pad: ui.Insets.xy(14.0, 9.0)
+        font: font(12.0, ui.FACE_MEDIUM)
+        animate: true
+    })
+    let primary = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.text, 0.14))
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.bg, 0.14))
+        color: .Some(p.accent_ink)
+        hover_color: .Some(p.accent_ink)
+        pressed_color: .Some(p.accent_ink)
+        radius: 9.0
+        pad: ui.Insets.xy(16.0, 9.0)
+        font: font(12.0, ui.FACE_SEMIBOLD)
+        animate: true
+    })
+    let ghost_btn = v.style(ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        font: font(12.0, ui.FACE_MEDIUM)
+        animate: true
+    })
+    let brand = v.style(ui.Style {
+        bg: .None
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(p.text)
+        hover_color: .Some(p.accent)
+        pressed_color: .Some(p.accent)
+        radius: 8.0
+        pad: ui.Insets.xy(2.0, 2.0)
+        font: font(15.0, ui.FACE_BOLD)
+        animate: true
+    })
+    let field = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 11.0
+        pad: ui.Insets.xy(14.0, 9.0)
+        color: .Some(p.text)
+        font: font(13.0, ui.FACE_REGULAR)
+        animate: true
+    })
+    let heading = v.style(ui.Style { color: .Some(p.text), font: font(32.0, ui.FACE_BOLD) })
+    let title_big = v.style(ui.Style { color: .Some(p.text), font: font(26.0, ui.FACE_BOLD) })
+    let section = v.style(ui.Style { color: .Some(p.text), font: font(12.5, ui.FACE_BOLD) })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: font(12.5, ui.FACE_REGULAR) })
+    let name = v.style(ui.Style { color: .Some(p.text), font: font(12.5, ui.FACE_MEDIUM) })
+    let meta = v.style(ui.Style { color: .Some(p.muted), font: font(10.5, ui.FACE_REGULAR) })
+    let accent_text = v.style(ui.Style { color: .Some(p.accent), font: font(10.5, ui.FACE_BOLD) })
+    let faint_text = v.style(ui.Style { color: .Some(p.faint), font: font(11.0, ui.FACE_REGULAR) })
+    let side_label = v.style(ui.Style { color: .Some(p.faint), font: font(10.0, ui.FACE_BOLD) })
+    let group = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 16.0
+        pad: ui.Insets.all(18.0)
+    })
+    let group_row = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border)
+        hover_border: .Some(p.accent.with_alpha(0.45))
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 11.0)
+        animate: true
+    })
+    let banner = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.12))
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.45))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 10.0)
+        color: .Some(p.text)
+        font: font(12.0, ui.FACE_MEDIUM)
+        fade_enter: true
+        enter_dy: 3.0
+        animate: true
+    })
+    let chip_base = ui.Style {
+        bg: .Some(p.raised)
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .Some(p.border)
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 8.0
+        pad: ui.Insets.xy(11.0, 6.0)
+        font: font(11.0, ui.FACE_MEDIUM)
+        animate: true
+    }
+    let chip = v.style(chip_base)
+    let chip_on = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.text, 0.12))
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.bg, 0.12))
+        border: .Some(p.accent)
+        color: .Some(p.accent_ink)
+        hover_color: .Some(p.accent_ink)
+        pressed_color: .Some(p.accent_ink)
+        ..chip_base
+    })
+    let ep_base = ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .None
+        color: .Some(p.text)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        font: font(12.0, ui.FACE_REGULAR)
+        text_align: .Some(ui.TextAlign.Left)
+        animate: true
+    }
+    let ep = v.style(ep_base)
+    let ep_on = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.10))
+        border: .Some(p.accent.with_alpha(0.5))
+        ..ep_base
+    })
+    let src_row = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border)
+        hover_border: .Some(p.accent.with_alpha(0.40))
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 13.0)
+        animate: true
+    })
+    let src_best = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.55))
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 13.0)
+        animate: true
+    })
+    let badge = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.14))
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.35))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        color: .Some(p.accent)
+        font: font(9.5, ui.FACE_BOLD)
+        animate: true
+    })
+    let bar = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
+    let progress_track = v.style(ui.Style { bg: .Some(p.raised), radius: 2.0 })
+    let progress_fill = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
+    Skin {
+        p, root, top, side, page, card, card_plain, poster, ghost, ghost_line, ghost_row,
+        nav, nav_on, button, primary, ghost_btn, brand, field, heading, title_big, section,
+        sub, name, meta, accent_text, faint_text, side_label, group, group_row, banner,
+        chip, chip_on, ep, ep_on, src_row, src_best, badge, bar, progress_track, progress_fill,
+    }
+}
+
+fn grid_metrics(w: f32) -> (u64, f32, f32) {
+    let content = std.num.max(w - 268.0, 280.0)
+    let min_w = 156.0
+    let gap = 16.0
+    let fit = (content + gap) / (min_w + gap)
+    let capped = std.num.min(std.num.max(fit, 2.0), 7.0)
+    let cols = std.num.max(capped.to_u64(), 2u64)
+    let card_w = std.num.max((content - gap * (cols - 1u64).to_f32()) / cols.to_f32(), 120.0)
+    let poster_h = (card_w - 20.0) * 1.5
+    (cols, card_w, poster_h)
+}
+
+fn look_words(l: hematograph.core.Look) -> str {
+    match l { .System => "System", .Night => "Night", .Paper => "Paper" }
+}
+
+fn section_head(mut v: ui.View<Msg>, skin: Skin, key: str, title: str, note: str) {
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 14.0 }, style: skin.bar })
+        v.text("label", title, skin.section)
+        v.space()
+        if !note.is_empty() { v.text("note", note, skin.meta) }
+    }
+}
+
+fn page_head(mut v: ui.View<Msg>, skin: Skin, eyebrow: str, title: str, sub: str, busy: str) {
+    v.row("head", ui.Box { align: .End, gap: 16.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            v.text("eyebrow", eyebrow, skin.accent_text)
+            v.text("title", title, skin.heading)
+            v.text("sub", sub, skin.sub)
+        }
+        if !busy.is_empty() { v.text("busy", busy, skin.accent_text) }
+    }
+}
+
+fn card(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, col: u64, skin: Skin, card_w: f32, poster_h: f32) {
+    let poster_w = card_w - 20.0
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 10.0, style: skin.card }) { mut v =>
         v.on_click(Msg.Open(t.id.clone()))
-        if poster_id(s, t.id) is .Some(id) { v.image_styled("image", ui.Size { w: 190.0, h: 250.0 }, id, style) }
-        else { v.rect("empty-poster", ui.Box { h: .Fixed { pt: 250.0 }, style }) }
-        v.text_box("name", t.name, .Fill, .Hug, ui.StyleId.none())
-        v.text_box("meta", t.byline(), .Fill, .Hug, quiet)
+        if poster_id(s, t.id) is .Some(img) {
+            v.image_styled("poster", ui.Size { w: poster_w, h: poster_h }, img, skin.poster)
+        } else {
+            v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
+        }
+        v.text_box("name", t.name, .Fill, .Fixed { pt: 50.0 }, skin.name)
+        v.text_box("meta", t.byline(), .Fill, .Hug, skin.meta)
+    }
+}
+
+fn ghost_card(mut v: ui.View<Msg>, col: u64, skin: Skin, card_w: f32, poster_h: f32) {
+    let poster_w = card_w - 20.0
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 10.0, style: skin.card_plain }) { mut v =>
+        v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
+        v.rect("line-a", ui.Box { w: .Fixed { pt: poster_w * 0.82 }, h: .Fixed { pt: 13.0 }, style: skin.ghost_line })
+        v.rect("line-b", ui.Box { w: .Fixed { pt: poster_w * 0.52 }, h: .Fixed { pt: 11.0 }, style: skin.ghost_line })
+    }
+}
+
+fn title_grid(mut v: ui.View<Msg>, titles: Vec<hematograph.core.Title>, s: State, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    let gap = 16.0
+    let row_h = poster_h + 104.0
+    let count = titles.len()
+    let rows = (count + cols - 1u64) / cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..cols {
+                let ix = r * cols + c
+                if ix < count { card(mut v, titles[ix], s, c, skin, card_w, poster_h) }
+            }
+        }
+    }
+}
+
+fn continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: u64, skin: Skin, card_w: f32, poster_h: f32) {
+    let t = g.title.clone()
+    let w = g.watch.clone()
+    let poster_w = card_w - 20.0
+    let frac = if w.finished { 1.0 } else if w.duration > 0.0 { std.num.min(std.num.max(w.position / w.duration, 0.0), 1.0) } else { 0.0 }
+    let pct = (frac * 100.0).to_u64()
+    let resume = if w.finished {
+        if w.label.is_empty() { "Watched" } else { "${w.label} · Watched" }
+    } else if w.duration > 0.0 {
+        if w.label.is_empty() { "Resume · ${pct}%" } else { "${w.label} · ${pct}%" }
+    } else if !w.label.is_empty() { w.label.clone() } else { "Resume" }
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 8.0, style: skin.card }) { mut v =>
+        v.on_click(Msg.Open(t.id.clone()))
+        if poster_id(s, t.id) is .Some(img) {
+            v.image_styled("poster", ui.Size { w: poster_w, h: poster_h }, img, skin.poster)
+        } else {
+            v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
+        }
+        v.col("track", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: 4.0 }, style: skin.progress_track }) { mut v =>
+            if frac > 0.0 {
+                let fill_w = std.num.min(std.num.max(poster_w * frac.to_f32(), 5.0), poster_w)
+                v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 }, style: skin.progress_fill })
+            }
+        }
+        v.text_box("name", t.name, .Fill, .Fixed { pt: 36.0 }, skin.name)
+        v.text("resume", resume, skin.meta)
+    }
+}
+
+fn continue_grid(mut v: ui.View<Msg>, items: Vec<hematograph.core.Going>, s: State, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    let count = items.len()
+    if count == 0u64 { return }
+    let rows = (count + cols - 1u64) / cols
+    let row_h = poster_h + 104.0
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: row_h }, gap: 16.0 }) { mut v =>
+            for c in 0..cols {
+                let ix = r * cols + c
+                if ix < count { continue_card(mut v, items[ix], s, c, skin, card_w, poster_h) }
+            }
+        }
+    }
+}
+
+fn ghost_grid(mut v: ui.View<Msg>, rows: u64, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    let gap = 16.0
+    let row_h = poster_h + 104.0
+    for r in 0..rows {
+        v.row_ix(1000 + r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..cols { ghost_card(mut v, c, skin, card_w, poster_h) }
+        }
+    }
+}
+
+fn empty_panel(mut v: ui.View<Msg>, skin: Skin, key: str, message: str, hint: str) {
+    v.col(key, ui.Box { h: .Hug, gap: 8.0, style: skin.group, align: .Center }) { mut v =>
+        v.text("message", message, skin.section)
+        if !hint.is_empty() { v.text("hint", hint, skin.sub) }
+    }
+}
+
+fn home_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    v.col("page-home", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
+        let busy = if s.home_loading { "LOADING" } else { "" }
+        page_head(mut v, skin, "TRENDING", "Discover", "Films and series from the open catalog.", busy)
+        if s.home.is_empty() {
+            if s.home_loading {
+                ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
+            } else {
+                v.col("home-empty", ui.Box { gap: 12.0, style: skin.group, align: .Center }) { mut v =>
+                    v.text("msg", "NO RECOMMENDATIONS LOADED", skin.section)
+                    v.text("hint", "Check your connection and try again.", skin.sub)
+                    v.button_styled("retry", "Try again", skin.primary, Msg.RetryHome)
+                }
+            }
+        } else {
+            let cont = s.library.continue_watching()
+            if !cont.is_empty() {
+                let shown: Vec<hematograph.core.Going> = []
+                let end = std.num.min(cont.len(), cols)
+                for i in 0..end { shown.push(cont[i].clone()) }
+                section_head(mut v, skin, "cw-head", "CONTINUE WATCHING", "${cont.len()} IN PROGRESS")
+                continue_grid(mut v, shown, s, skin, cols, card_w, poster_h)
+            }
+            section_head(mut v, skin, "trending-head", "TRENDING NOW", "${s.home.len()} TITLES")
+            title_grid(mut v, s.home, s, skin, cols, card_w, poster_h)
+        }
+    }
+}
+
+fn search_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    v.col("page-search", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
+        let q = s.query.trim()
+        let sub = if q.is_empty() { "Find a film or series." } else { "Results for “${q}”." }
+        let busy = if s.search_loading { "SEARCHING" } else { "" }
+        page_head(mut v, skin, "CATALOG", "Search", sub, busy)
+        if s.search_loading {
+            ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
+        } else if s.results.is_empty() {
+            if s.query.trim().is_empty() {
+                empty_panel(mut v, skin, "search-idle", "SEARCH FOR A TITLE", "Type a name above and press Enter.")
+            } else {
+                empty_panel(mut v, skin, "search-empty", "NO TITLES FOUND", "Try a shorter name or a different spelling.")
+            }
+        } else {
+            let all = s.results.clone()
+            let movies = all.clone().filter { t => t.kind is .Movie }
+            let series = all.clone().filter { t => t.kind is .Series }
+            let shown = if s.filter == 1u8 { movies.clone() } else if s.filter == 2u8 { series.clone() } else { all.clone() }
+            v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("f-all", "All  ${all.len()}", if s.filter == 0u8 { skin.chip_on } else { skin.chip }, Msg.Filter(0u8))
+                v.button_styled("f-movie", "Films  ${movies.len()}", if s.filter == 1u8 { skin.chip_on } else { skin.chip }, Msg.Filter(1u8))
+                v.button_styled("f-series", "Series  ${series.len()}", if s.filter == 2u8 { skin.chip_on } else { skin.chip }, Msg.Filter(2u8))
+            }
+            section_head(mut v, skin, "results-head", "RESULTS", "${shown.len()} TITLES")
+            if shown.is_empty() {
+                empty_panel(mut v, skin, "filter-empty", "NO TITLES IN THIS FILTER", "Pick another filter to see more results.")
+            } else {
+                title_grid(mut v, shown, s, skin, cols, card_w, poster_h)
+            }
+        }
+    }
+}
+
+fn library_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
+    v.col("page-library", ui.Box { gap: 22.0, style: skin.page }) { mut v =>
+        page_head(mut v, skin, "YOUR COLLECTION", "Library", "Saved titles, progress and history.", "")
+        let cont = s.library.continue_watching()
+        if !cont.is_empty() {
+            v.col("cw", ui.Box { gap: 12.0 }) { mut v =>
+                section_head(mut v, skin, "cw-head", "CONTINUE WATCHING", "${cont.len()} TITLES")
+                continue_grid(mut v, cont, s, skin, cols, card_w, poster_h)
+            }
+        }
+        let saved = s.library.saved_titles()
+        v.col("saved-sec", ui.Box { gap: 12.0 }) { mut v =>
+            section_head(mut v, skin, "saved-head", "SAVED TITLES", "${saved.len()} TITLES")
+            if saved.is_empty() {
+                v.col("saved-empty-wrap", ui.Box { style: skin.group }) { mut v =>
+                    v.text("saved-empty", "No saved titles yet. Open a title and press Save.", skin.sub)
+                }
+            } else {
+                title_grid(mut v, saved, s, skin, cols, card_w, poster_h)
+            }
+        }
+        let hist = s.library.history()
+        if !hist.is_empty() {
+            v.col("hist-sec", ui.Box { gap: 10.0 }) { mut v =>
+                section_head(mut v, skin, "hist-head", "HISTORY", "${hist.len()} ENTRIES")
+                let end = std.num.min(hist.len(), 12u64)
+                for i in 0..end {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: skin.group_row }) { mut v =>
+                        v.on_click(Msg.Open(hist[i].title.id.clone()))
+                        v.text_box("name", hist[i].title.name, .Fill, .Hug, skin.name)
+                        let stamp = if hist[i].watch.label.is_empty() { "Watched" } else { hist[i].watch.label.clone() }
+                        v.text("label", stamp, skin.meta)
+                        v.text("arrow", "›", skin.accent_text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn setting_row(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, desc: str, action: str, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text("label", label, skin.name)
+            v.text("desc", desc, skin.sub)
+        }
+        v.button_styled("action", action, skin.button, move msg)
+    }
+}
+
+fn settings_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
+    let q = match s.settings.quality { .SD => hematograph.core.Quality.HD, .HD => hematograph.core.Quality.FullHD, .FullHD => hematograph.core.Quality.UltraHD, .UltraHD => hematograph.core.Quality.SD, .Unknown => hematograph.core.Quality.FullHD }
+    v.col("page-settings", ui.Box { gap: 22.0, style: skin.page }) { mut v =>
+        page_head(mut v, skin, "PREFERENCES", "Settings", "Appearance, playback and local data.", "")
+        v.col("appearance-sec", ui.Box { gap: 10.0 }) { mut v =>
+            section_head(mut v, skin, "appearance-head", "APPEARANCE", "SYSTEM, NIGHT OR PAPER")
+            v.col("appearance-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                setting_row(mut v, skin, "look-row", "Theme", "Follow the desktop theme, or force Night or Paper.", look_words(s.settings.look), Msg.ToggleLook)
+            }
+        }
+        v.col("playback-sec", ui.Box { gap: 10.0 }) { mut v =>
+            section_head(mut v, skin, "playback-head", "PLAYBACK", "STREAMING DEFAULTS")
+            v.col("playback-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                setting_row(mut v, skin, "quality-row", "Quality", "Preferred print quality when sources are ranked.", s.settings.quality.words(), Msg.SetQuality(q))
+                setting_row(mut v, skin, "subs-row", "Subtitles", "Show English subtitles when available.", if s.settings.subtitles.is_empty() { "Off" } else { "English" }, Msg.ToggleSubtitles)
+                setting_row(mut v, skin, "autoplay-row", "Autoplay next", "Start the next episode after the current one.", if s.settings.autoplay_next { "On" } else { "Off" }, Msg.ToggleAutoplay)
+            }
+        }
+        v.col("data-sec", ui.Box { gap: 10.0 }) { mut v =>
+            section_head(mut v, skin, "data-head", "DATA", "LOCAL FILES")
+            v.col("data-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                setting_row(mut v, skin, "clear-row", "Watch history", "Clear progress and history. Saved titles stay.", "Clear history", Msg.ClearHistory)
+            }
+        }
+    }
+}
+
+fn ghost_source_rows(mut v: ui.View<Msg>, skin: Skin) {
+    v.col("src-loading", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..3u64 {
+            v.rect("src-ghost-${i}", ui.Box { h: .Fixed { pt: 70.0 }, style: skin.ghost_row })
+        }
+    }
+}
+
+fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
+    v.col("page-sources", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
+        let .Some(t) = s.selected.clone() else { return }
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.button_styled("back", "←  Back", skin.ghost_btn, Msg.Back)
+            v.space()
+            let saved = s.library.is_saved(t.id)
+            v.button_styled("save", if saved { "Saved" } else { "Save" }, if saved { skin.chip_on } else { skin.button }, Msg.Save)
+        }
+        v.col("hero", ui.Box { gap: 18.0, style: skin.group }) { mut v =>
+            v.row("hero-row", ui.Box { gap: 20.0, align: .Start }) { mut v =>
+                if poster_id(s, t.id) is .Some(img) {
+                    v.image_styled("poster", ui.Size { w: 112.0, h: 168.0 }, img, skin.poster)
+                } else {
+                    v.rect("poster-ghost", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 168.0 }, style: skin.ghost })
+                }
+                v.col("info", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    let kind_word = if t.kind is .Series { "SERIES" } else { "FILM" }
+                    v.text("kind", kind_word, skin.accent_text)
+                    v.text_box("title", t.name, .Fill, .Hug, skin.title_big)
+                    let byline = t.byline()
+                    if !byline.is_empty() { v.text("byline", byline, skin.meta) }
+                    if s.detail is .Some(d) {
+                        if !d.synopsis.is_empty() { v.text_box("synopsis", d.synopsis, .Fill, .Fixed { pt: 62.0 }, skin.sub) }
+                        let facts = detail_facts(d)
+                        if !facts.is_empty() { v.text_box("facts", facts, .Fill, .Hug, skin.faint_text) }
+                    }
+                }
+            }
+        }
+        if t.kind is .Series {
+            if s.detail is .Some(d) {
+                v.col("episodes-block", ui.Box { gap: 12.0 }) { mut v =>
+                    v.row("seasons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("season-label", "SEASONS", skin.accent_text)
+                        for n in d.seasons() {
+                            v.button_styled("s${n}", "${n}", if n == s.season { skin.chip_on } else { skin.chip }, Msg.Season(n))
+                        }
+                    }
+                    v.col("episodes", ui.Box { gap: 4.0, style: skin.group }) { mut v =>
+                        let rows = d.season_rows(s.season)
+                        if rows.is_empty() { v.text("eps-empty", "No episodes in this season.", skin.sub) }
+                        for row in rows {
+                            let e = d.episodes[row]
+                            let on = if s.selected_episode is .Some(sel) { sel.id == e.id } else { false }
+                            v.button_box("ep-${e.id}", "${e.tag()}    ${e.name}", .Fill, .Hug, if on { skin.ep_on } else { skin.ep }, Msg.OpenEpisode(e.id.clone()))
+                        }
+                    }
+                }
+            } else if s.detail_loading {
+                v.col("episodes-loading", ui.Box { style: skin.group }) { mut v =>
+                    v.text("loading-eps", "Loading episodes...", skin.sub)
+                }
+            } else {
+                v.col("episodes-failed", ui.Box { style: skin.group }) { mut v =>
+                    v.text("no-eps", "Could not load episodes.", skin.sub)
+                }
+            }
+        }
+        let ready = if t.kind is .Series { match s.selected_episode { .Some(_) => true, .None => false } } else { true }
+        if t.kind is .Series && !ready && s.detail is .Some(_) {
+            v.col("pick-hint", ui.Box { style: skin.group }) { mut v =>
+                v.text("hint", "Select an episode to find playable prints.", skin.sub)
+            }
+        }
+        if ready {
+            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS" }
+            section_head(mut v, skin, "sources-head", "PLAYABLE PRINTS", note)
+            if s.sources_loading && s.sources.is_empty() {
+                ghost_source_rows(mut v, skin)
+            } else if s.sources.is_empty() {
+                v.col("src-empty-wrap", ui.Box { style: skin.group, align: .Center }) { mut v =>
+                    v.text("empty", "No playable prints found.", skin.sub)
+                }
+            } else {
+                v.col("src-list", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..s.sources.len() {
+                        let src = s.sources[i]
+                        v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: if i == 0 { skin.src_best } else { skin.src_row } }) { mut v =>
+                            v.col("kind", ui.Box { w: .Fixed { pt: 104.0 }, gap: 4.0 }) { mut v =>
+                                v.text("type", if src.is_torrent() { "TORRENT" } else { "DIRECT" }, skin.accent_text)
+                                match src.seeders { .Some(n) => v.text("seeds", "${n} seeds", skin.meta), .None => v.text("seeds", "Ready to stream", skin.meta) }
+                            }
+                            v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                                v.text_box("name", src.name, .Fill, .Hug, skin.name)
+                                v.text_box("meta", src.line(), .Fill, .Hug, skin.meta)
+                            }
+                            if i == 0 { v.text("best", "BEST", skin.badge) }
+                            v.button_styled("play", "Play", if i == 0 { skin.primary } else { skin.button }, Msg.PlaySource(i))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) {
-    let dark = effective_theme(s) is .Dark
-    let bg = color(if dark { 0x100B0D } else { 0xFCF8F5 })
-    let surface = color(if dark { 0x1A1214 } else { 0xF4ECE7 })
-    let raised = color(if dark { 0x24191C } else { 0xFFFFFF })
-    let text = color(if dark { 0xFFF3ED } else { 0x291116 })
-    let quiet = color(if dark { 0xC9AAA7 } else { 0x745A5A })
-    let accent = color(if dark { 0xFF4D63 } else { 0xC51B36 })
-    let root = v.style(ui.Style { bg: .Some(bg), color: .Some(text), font: font(14.0, ui.FACE_REGULAR) })
-    let panel = v.style(ui.Style { bg: .Some(surface), pad: ui.Insets.xy(18.0, 20.0) })
-    let style = v.style(ui.Style { bg: .Some(raised), radius: 10.0, pad: ui.Insets.xy(10.0, 10.0), clip_children: true })
-    let button = v.style(ui.Style { bg: .Some(raised), hover_bg: .Some(surface), pressed_bg: .Some(accent), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0), font: font(11.0, ui.FACE_MONO) })
-    let heading = v.style(ui.Style { color: .Some(text), font: font(26.0, ui.FACE_SEMIBOLD) })
-    let quiet_style = v.style(ui.Style { color: .Some(quiet), font: font(11.0, ui.FACE_MONO) })
-    let accent_style = v.style(ui.Style { color: .Some(accent), font: font(11.0, ui.FACE_MONO) })
-
-    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed { pt: 64.0 }, gap: 18.0, align: .Center, style: panel }) { mut v =>
-            v.button_styled("brand", "HEMATOGRAPH", accent_style, Msg.Home)
-            v.field("search", "Search films and series", s.query, ui.FieldSpec { w: .Fill }, { move q => Msg.Search(q) })
+    let p = palette(s)
+    let skin = make_skin(mut v, p)
+    let vp = v.vp()
+    let (cols, card_w, poster_h) = grid_metrics(vp.w)
+    let nav_section = if s.section == "SOURCES" { s.return_section.clone() } else { s.section.clone() }
+    let home_on = nav_section == "HOME" || nav_section == "SEARCH"
+    v.col("root", ui.Box { h: .Fill, style: skin.root }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 72.0 }, gap: 14.0, align: .Center, style: skin.top }) { mut v =>
+            v.row("brand-wrap", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+                v.rect("mark", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 18.0 }, style: skin.bar })
+                v.button_styled("brand", "HEMATOGRAPH", skin.brand, Msg.Home)
+            }
+            v.field("search", "Search films and series", s.query, ui.FieldSpec { w: .Fill, style: skin.field, font: .Some(font(13.0, ui.FACE_REGULAR)) }, { move q => Msg.Search(q) })
+            if !s.query.is_empty() { v.button_styled("clear", "Clear", skin.ghost_btn, Msg.ClearSearch) }
+            v.button_styled("go", "Search", skin.primary, Msg.Submit)
             v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit)
-            v.button_styled("go", "Search", button, Msg.Submit)
+        }
+        if !s.notice.is_empty() {
+            v.row("notice-wrap", ui.Box { h: .Hug, pad: ui.Insets.xy(26.0, 8.0) }) { mut v =>
+                v.row("notice", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: skin.banner }) { mut v =>
+                    v.text_box("text", s.notice, .Fill, .Hug, skin.name)
+                    v.button_styled("dismiss", "Dismiss", skin.ghost_btn, Msg.DismissNotice)
+                }
+            }
         }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
-            v.col("side", ui.Box { w: .Fixed { pt: 180.0 }, h: .Fill, gap: 8.0, style: panel }) { mut v =>
-                v.text("menu", "Menu", accent_style)
-                v.button_styled("home", "Home", if s.section == "HOME" || s.section == "SEARCH" { button } else { quiet_style }, Msg.Home)
-                v.button_styled("library", "Library", if s.section == "LIBRARY" { button } else { quiet_style }, Msg.Library)
-                v.button_styled("settings", "Settings", if s.section == "SETTINGS" { button } else { quiet_style }, Msg.Settings)
+            v.col("side", ui.Box { w: .Fixed { pt: 204.0 }, h: .Fill, gap: 8.0, style: skin.side }) { mut v =>
+                v.text("label", "BROWSE", skin.side_label)
+                v.button_box("home", "Home", .Fill, .Fixed { pt: 42.0 }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
+                v.button_box("library", "Library", .Fill, .Fixed { pt: 42.0 }, if nav_section == "LIBRARY" { skin.nav_on } else { skin.nav }, Msg.Library)
+                v.button_box("settings", "Settings", .Fill, .Fixed { pt: 42.0 }, if nav_section == "SETTINGS" { skin.nav_on } else { skin.nav }, Msg.Settings)
                 v.space()
-            }
-            v.scroll("content", ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.xy(28.0, 26.0) }) { mut v =>
-                if s.section == "SOURCES" { source_page(s, mut v, style, button, quiet_style, accent_style, heading) }
-                else if s.section == "LIBRARY" { library_page(s, mut v, style, button, quiet_style, accent_style, heading) }
-                else if s.section == "SETTINGS" { settings_page(s, mut v, button, quiet_style, accent_style, heading) }
-                else { home_page(s, mut v, style, quiet_style, accent_style, heading) }
-            }
-        }
-    }
-}
-
-fn home_page(s: State, mut v: ui.View<Msg>, style: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, heading: ui.StyleId) {
-    v.text("eyebrow", if s.section == "SEARCH" { "Search" } else { "Discover" }, accent)
-    v.row("heading-row", ui.Box { align: .Center }) { mut v =>
-        v.text("heading", if s.section == "SEARCH" { "Search results" } else { "Discover" }, heading)
-        v.space()
-        v.text("notice", s.notice, quiet)
-    }
-    let titles = if s.section == "SEARCH" { s.results } else { s.home }
-    let at: u64 = 0
-    while at < titles.len() {
-        let stop = std.num.min(at + 5u64, titles.len())
-        v.row_ix(at / 5u64, ui.Box { h: .Fixed { pt: 334.0 }, gap: 14.0 }) { mut v => for i in at..stop { card(mut v, titles[i], s, i, style, quiet) } }
-        at = stop
-    }
-    if titles.is_empty() { v.text("empty", if s.section == "SEARCH" { "No titles found." } else { "No recommendations loaded." }, quiet) }
-}
-
-fn library_page(s: State, mut v: ui.View<Msg>, style: ui.StyleId, button: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, heading: ui.StyleId) {
-    v.text("title", "Library", heading)
-    let cont = s.library.continue_watching()
-    if !cont.is_empty() {
-        v.text("cw", "Continue watching", accent)
-        let at: u64 = 0
-        while at < cont.len() {
-            let stop = std.num.min(at + 5u64, cont.len())
-            v.row_ix(at / 5u64, ui.Box { h: .Fixed { pt: 334.0 }, gap: 14.0 }) { mut v => for i in at..stop { card(mut v, cont[i].title, s, i, style, quiet) } }
-            at = stop
-        }
-    }
-    let saved = s.library.saved_titles()
-    v.text("saved", "Saved titles", accent)
-    if saved.is_empty() { v.text("saved-empty", "No saved titles yet.", quiet) }
-    else {
-        let at: u64 = 0
-        while at < saved.len() {
-            let stop = std.num.min(at + 5u64, saved.len())
-            v.row_ix(100 + at / 5u64, ui.Box { h: .Fixed { pt: 334.0 }, gap: 14.0 }) { mut v => for i in at..stop { card(mut v, saved[i], s, i, style, quiet) } }
-            at = stop
-        }
-    }
-    let hist = s.library.history()
-    if !hist.is_empty() {
-        v.text("history", "History", accent)
-        let end = std.num.min(hist.len(), 10u64)
-        for i in 0..end { v.text_box("h-${i}", "${hist[i].title.name}  ${hist[i].watch.label}", .Fill, .Hug, quiet) }
-    }
-}
-
-fn settings_page(s: State, mut v: ui.View<Msg>, button: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, heading: ui.StyleId) {
-    v.text("settings-title", "Settings", heading)
-    v.text("appearance", "Appearance", accent)
-    v.button_styled("look", "Theme: ${s.settings.look.words()}", button, Msg.ToggleLook)
-    v.text("playback", "Playback", accent)
-    let q = match s.settings.quality { .SD => hematograph.core.Quality.HD, .HD => hematograph.core.Quality.FullHD, .FullHD => hematograph.core.Quality.UltraHD, .UltraHD => hematograph.core.Quality.SD, .Unknown => hematograph.core.Quality.FullHD }
-    v.button_styled("quality", "Quality: ${s.settings.quality.words()}", button, Msg.SetQuality(q))
-    v.button_styled("subtitles", if s.settings.subtitles.is_empty() { "Subtitles: off" } else { "Subtitles: English" }, button, Msg.ToggleSubtitles)
-    v.button_styled("autoplay", if s.settings.autoplay_next { "Autoplay next: on" } else { "Autoplay next: off" }, button, Msg.ToggleAutoplay)
-    v.text("data", "Data", accent)
-    v.button_styled("clear", "Clear watch history", button, Msg.ClearHistory)
-    v.text("hint", "Saved titles remain in your library.", quiet)
-}
-
-fn source_page(s: State, mut v: ui.View<Msg>, style: ui.StyleId, button: ui.StyleId, quiet: ui.StyleId, accent: ui.StyleId, heading: ui.StyleId) {
-    v.row("source-title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        v.button_styled("back", "Back", button, Msg.Back)
-        if s.selected is .Some(t) { v.text("title", t.name, heading); v.space(); v.button_styled("save", if s.library.is_saved(t.id) { "Saved" } else { "Save" }, button, Msg.Save) }
-    }
-    if !s.notice.is_empty() { v.text("notice", s.notice, quiet) }
-    if s.selected is .Some(t) && t.kind is .Series {
-        if s.detail is .Some(d) {
-            v.row("seasons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text("season-label", "Season", accent)
-                for n in d.seasons() { v.button_styled("s${n}", "${n}", if n == s.season { button } else { quiet }, Msg.Season(n)) }
-            }
-            let rows = d.season_rows(s.season)
-            v.col("episodes", ui.Box { gap: 6.0, style }) { mut v =>
-                for row in rows {
-                    let e = d.episodes[row]
-                    v.button_styled("ep-${e.id}", "${e.tag()}  ${e.name}", button, Msg.OpenEpisode(e.id.clone()))
+                v.row("foot-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: skin.bar })
+                    v.text("foot", "LOCAL CINEMA", skin.side_label)
                 }
             }
-            if s.selected_episode is .Some(e) { v.text("ep-selected", "${e.tag()}  ${e.name}", accent) }
-        } else {
-            v.text("loading", "Loading episodes...", quiet)
-        }
-    }
-    if s.sources.is_empty() { v.text("empty2", "No sources loaded yet.", quiet) }
-    else {
-        for i in 0..s.sources.len() {
-            let src = s.sources[i]
-            v.row_ix(i, ui.Box { h: .Fixed { pt: 76.0 }, gap: 12.0, style }) { mut v =>
-                v.col("kind", ui.Box { w: .Fixed { pt: 86.0 }, gap: 3.0 }) { mut v =>
-                    v.text("type", if src.is_torrent() { "Torrent" } else { "Direct" }, accent)
-                    match src.seeders { .Some(n) => v.text("seeds", "${n} seeds", quiet), .None => v.text("seeds", "", quiet) }
-                }
-                v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                    v.text_box("name", src.name, .Fill, .Hug, ui.StyleId.none())
-                    v.text_box("meta", src.line(), .Fill, .Hug, quiet)
-                }
-                v.button_styled("play", "Play", button, Msg.PlaySource(i))
+            v.scroll("content", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.xy(32.0, 26.0) }) { mut v =>
+                if s.section == "SOURCES" { source_page(s, mut v, skin) }
+                else if s.section == "LIBRARY" { library_page(s, mut v, skin, cols, card_w, poster_h) }
+                else if s.section == "SETTINGS" { settings_page(s, mut v, skin) }
+                else if s.section == "SEARCH" { search_page(s, mut v, skin, cols, card_w, poster_h) }
+                else { home_page(s, mut v, skin, cols, card_w, poster_h) }
             }
         }
     }
 }
 
-fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { hematograph.web.Curl, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+fn submit_search(mut s: State) {
+    let q = s.query.trim().clone()
+    if q.is_empty() {
+        s.notice = "Type a title first."
+        return
+    }
+    s.search_tick += 1
+    s.search_gen += 1
+    s.last_search = q.clone()
+    s.section = "SEARCH"
+    s.selected = .None
+    s.sources = []
+    s.detail = .None
+    s.selected_episode = .None
+    s.results = []
+    s.search_loading = true
+    s.notice = ""
+    s.jobs_out.push(Job.Search { q, gen: s.search_gen })
+    s.pending += 1
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move msg {
-        Msg.Search(q) => { s.query = q }
-        Msg.Submit => {
-            let q = s.query.trim()
-            if q.is_empty() { s.notice = "Type a title first." }
-            else {
-                s.section = "SEARCH"
-                s.notice = "Searching..."
-                s.results = search(q.clone())
-                ensure_posters(mut s, s.results.clone())
-                s.notice = if s.results.is_empty() { "No titles found." } else { "" }
+        Msg.Search(q) => {
+            s.query = q
+            s.search_tick += 1
+            let tick = s.search_tick
+            cmds.after(std.time.millis(320), Msg.SubmitAt(tick))
+        }
+        Msg.SubmitAt(tick) => {
+            if tick == s.search_tick && !s.query.trim().is_empty() && s.query.trim() != s.last_search {
+                submit_search(mut s)
             }
         }
-        Msg.Home => { s.section = "HOME"; s.return_section = "HOME"; s.selected = .None; s.sources = []; s.detail = .None; s.notice = "" }
-        Msg.Library => { s.section = "LIBRARY"; s.return_section = "LIBRARY"; s.selected = .None; s.sources = []; s.detail = .None }
-        Msg.Settings => { s.section = "SETTINGS"; s.selected = .None }
+        Msg.Submit => submit_search(mut s)
+        Msg.ClearSearch => {
+            s.search_tick += 1
+            s.search_gen += 1
+            s.query = ""
+            s.results = []
+            s.search_loading = false
+            s.last_search = ""
+            s.notice = ""
+            if s.section == "SEARCH" { s.section = "HOME" }
+        }
+        Msg.Pump => {}
+        Msg.Filter(f) => { s.filter = f }
+        Msg.DismissNotice => { s.notice = "" }
+        Msg.RetryHome => {
+            s.home_loading = true
+            s.jobs_out.push(Job.Trending)
+            s.pending += 1
+        }
+        Msg.Home => {
+            s.section = "HOME"
+            s.return_section = "HOME"
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.notice = ""
+            s.sources_loading = false
+            s.detail_loading = false
+            s.sources_gen += 1
+            s.detail_gen += 1
+        }
+        Msg.Library => {
+            s.section = "LIBRARY"
+            s.return_section = "LIBRARY"
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.sources_loading = false
+            s.detail_loading = false
+            s.sources_gen += 1
+            s.detail_gen += 1
+            let titles = s.library.saved_titles()
+            ensure_posters(mut s, titles)
+            let cont = s.library.continue_watching()
+            for g in cont { ensure_poster(mut s, g.title.clone()) }
+            let hist = s.library.history()
+            let end = std.num.min(hist.len(), 12u64)
+            for i in 0..end { ensure_poster(mut s, hist[i].title.clone()) }
+        }
+        Msg.Settings => {
+            s.section = "SETTINGS"
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.sources_loading = false
+            s.detail_loading = false
+        }
         Msg.Open(id) => {
             let .Some(t) = find(s, id) else { return }
-            s.return_section = s.section.clone()
+            if s.section != "SOURCES" { s.return_section = s.section.clone() }
             s.selected = .Some(t.clone())
             s.sources = []
             s.detail = .None
             s.selected_episode = .None
             s.section = "SOURCES"
+            s.notice = ""
+            s.sources_loading = true
+            s.detail_loading = false
+            s.sources_gen += 1
+            s.detail_gen += 1
+            ensure_poster(mut s, t.clone())
             if t.kind is .Series {
-                s.notice = "Loading episodes..."
-                s.detail = detail_for(t.clone())
-                if s.detail is .Some(d) {
-                    let seasons = d.seasons()
-                    if !seasons.is_empty() { s.season = seasons[0] }
-                    s.notice = "Select an episode."
-                } else { s.notice = "Could not load episodes." }
+                s.sources_loading = false
+                s.detail_loading = true
+                s.jobs_out.push(Job.Detail { title: t.clone(), gen: s.detail_gen })
+                s.pending += 1
             } else {
-                s.notice = "Finding playable prints..."
-                let distinct = hematograph.core.Source.unique(sources_for(t.clone(), ""))
-                let wants = hematograph.core.Wants { quality: s.settings.quality, speech: s.settings.speech.clone(), order: ["Torrentio"] }
-                wants.rank(mut distinct)
-                s.sources = distinct
-                s.notice = if s.sources.is_empty() { "No playable prints found." } else { "Choose a print to play." }
+                s.jobs_out.push(Job.Sources { title: t.clone(), video: "", gen: s.sources_gen })
+                s.pending += 1
             }
         }
         Msg.OpenEpisode(id) => {
@@ -404,15 +1413,32 @@ fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { hematograph.
             let e = d.episodes[ix].clone()
             s.selected_episode = .Some(e.clone())
             s.sources = []
-            s.notice = "Finding sources..."
-            let distinct = hematograph.core.Source.unique(sources_for(t, e.id))
-            let wants = hematograph.core.Wants { quality: s.settings.quality, speech: s.settings.speech.clone(), order: ["Torrentio"] }
-            wants.rank(mut distinct)
-            s.sources = distinct
-            s.notice = if s.sources.is_empty() { "No playable prints found." } else { "Choose a print to play." }
+            s.sources_loading = true
+            s.notice = ""
+            s.sources_gen += 1
+            s.jobs_out.push(Job.Sources { title: t, video: e.id.clone(), gen: s.sources_gen })
+            s.pending += 1
         }
-        Msg.Season(n) => { s.season = n; s.selected_episode = .None; s.sources = [] }
-        Msg.Back => { s.section = s.return_section.clone(); s.selected = .None; s.sources = []; s.detail = .None; s.selected_episode = .None }
+        Msg.Season(n) => {
+            s.season = n
+            s.selected_episode = .None
+            s.sources = []
+            s.sources_loading = false
+            s.notice = ""
+            s.sources_gen += 1
+        }
+        Msg.Back => {
+            s.section = s.return_section.clone()
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.sources_loading = false
+            s.detail_loading = false
+            s.notice = ""
+            s.sources_gen += 1
+            s.detail_gen += 1
+        }
         Msg.Save => {
             let .Some(t) = s.selected.clone() else { return }
             let now = (std.time.wall_ns() / 1_000_000_000)
@@ -423,37 +1449,442 @@ fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { hematograph.
         Msg.SetQuality(q) => { s.settings.quality = q; save_settings(s.settings.clone()) }
         Msg.ToggleSubtitles => { s.settings.subtitles = if s.settings.subtitles.is_empty() { "eng" } else { "" }; save_settings(s.settings.clone()) }
         Msg.ToggleAutoplay => { s.settings.autoplay_next = !s.settings.autoplay_next; save_settings(s.settings.clone()) }
-        Msg.ToggleLook => { s.settings.look = s.settings.look.next(); save_settings(s.settings.clone()) }
-        Msg.ClearHistory => { s.library.clear_history(); save_library(s.library.clone()); s.notice = "Watch history cleared." }
+        Msg.ToggleLook => {
+            s.settings.look = s.settings.look.next()
+            if s.settings.look is .System { s.sys = system_colors() }
+            save_settings(s.settings.clone())
+        }
+        Msg.ThemeTick => {
+            if s.settings.look is .System {
+                if omarchy_colors() is .Some(sc) {
+                    if sc != s.sys { s.sys = sc }
+                }
+            }
+        }
+        Msg.ClearHistory => {
+            s.library.clear_history()
+            save_library(s.library.clone())
+            s.notice = "Watch history cleared."
+        }
         Msg.PlaySource(i) => {
             if i >= s.sources.len() { return }
-            play_source(mut s, s.sources[i].clone())
+            let .Some(t) = s.selected.clone() else { return }
+            let (video, label) = if s.selected_episode is .Some(e) { (e.id.clone(), e.tag()) } else { (t.id.clone(), "") }
+            let pos = s.library.resume_position(t.id.clone(), video.clone())
+            s.play_busy = true
+            s.notice = "Preparing playback..."
+            s.plays_out.push(PlayReq { source: s.sources[i].clone(), title: t, video, label, position: pos })
+            s.pending += 1
+        }
+    }
+}
+
+fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if s.pending > 0 { s.pending -= 1 }
+    match move ev {
+        Event.Home { items } => {
+            s.home = items
+            s.home_loading = false
+            ensure_posters(mut s, s.home.clone())
+            true
+        }
+        Event.Search { items, gen } => {
+            if gen != s.search_gen { return false }
+            s.results = items
+            s.search_loading = false
+            ensure_posters(mut s, s.results.clone())
+            true
+        }
+        Event.Detail { detail, gen, title_id } => {
+            if gen == s.detail_gen && s.selected is .Some(t) && t.id == title_id {
+                s.detail = detail
+                s.detail_loading = false
+                if s.detail is .Some(d) {
+                    let seasons = d.seasons()
+                    if !seasons.is_empty() { s.season = seasons[0] }
+                } else {
+                    s.notice = "Could not load episodes."
+                }
+                true
+            } else { false }
+        }
+        Event.Sources { items, gen, title_id, video } => {
+            let matches_video = if video.is_empty() {
+                s.selected_episode is .None
+            } else if s.selected_episode is .Some(e) { e.id == video } else { false }
+            if gen == s.sources_gen && s.selected is .Some(t) && t.id == title_id && matches_video {
+                let distinct = hematograph.core.Source.unique(items)
+                let wants = hematograph.core.Wants { quality: s.settings.quality, speech: s.settings.speech.clone(), order: ["Torrentio"] }
+                wants.rank(mut distinct)
+                s.sources = distinct
+                s.sources_loading = false
+                s.notice = ""
+                true
+            } else { false }
+        }
+        Event.Poster { item } => {
+            let found = s.posters.find_index { p => p.key == item.key }
+            if found is .Some(ix) {
+                let id = s.posters[ix].id
+                s.posters[ix] = Poster { id, ..item }
+            } else {
+                s.posters.push(item)
+            }
+            true
+        }
+        Event.PlaybackNotice { text } => {
+            s.notice = text
+            true
+        }
+        Event.PlaybackDone { title, video, label, position, ok, message } => {
+            s.play_busy = false
+            if ok {
+                let now = std.time.wall_ns() / 1_000_000_000
+                s.library.note(title, hematograph.core.Watch { video, label, position, at: now })
+                save_library(s.library.clone())
+            }
+            s.notice = message
+            true
         }
     }
 }
 
 @derive(Copy, Eq) enum Win { Main }
 
-pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks, std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
     let _ = hematograph.web.global_init()
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
 
-    let state = State { home: catalog(), library: load_library(), settings: load_settings(), theme: system_theme() }
-    ensure_posters(mut state, state.home.clone())
+    let loaded_settings = load_settings()
+    let start_sys = if loaded_settings.look is .System { system_colors() } else { SysColors {} }
+    let cached_home = load_home()
+    let state = State {
+        home: cached_home
+        library: load_library()
+        settings: loaded_settings
+        sys: start_sys
+        home_loading: true
+        pending: 1
+        jobs_out: [Job.Trending]
+    }
+    if !state.home.is_empty() { ensure_posters(mut state, state.home.clone()) }
 
+    let jobs_ch = std.sync.Channel.unbounded<Job>()
+    let jobs_tx = std.sync.Channel.sink(jobs_ch)
+    let events_ch = std.sync.Channel.unbounded<Event>()
+    let events_tx = std.sync.Channel.sink(events_ch)
+    let plays_ch = std.sync.Channel.unbounded<PlayReq>()
+    let plays_tx = std.sync.Channel.sink(plays_ch)
+
+    let pq0 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p0_tx = std.sync.Channel.sink(pq0)
+    let pq1 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p1_tx = std.sync.Channel.sink(pq1)
+    let pq2 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p2_tx = std.sync.Channel.sink(pq2)
+    let pq3 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p3_tx = std.sync.Channel.sink(pq3)
+    let pq4 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p4_tx = std.sync.Channel.sink(pq4)
+    let pq5 = std.sync.Channel.unbounded<hematograph.core.Title>()
+    let p5_tx = std.sync.Channel.sink(pq5)
+
+    let home_root = std.sys.Env.var("HOME") ?? ""
+    let cache_root = "${home_root}/.cache/hematograph"
+    let poster_dir = "${cache_root}/posters"
+    let home_cache_file = "${cache_root}/home.json"
+    let _ = std.sys.Fs.make_dir_all(poster_dir.clone()) catch { _ => {} }
+    let t_jobs = match std.sys.Thread.spawn((jobs_ch, events_tx.share(), home_cache_file), std.sys.Thread.Options { name: .Some("hematograph-meta") }, metadata_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Channel.release(move pq0)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Channel.release(move pq1)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Channel.release(move pq2)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Channel.release(move pq3)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Channel.release(move pq4)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq5)
+            return 1u8
+        }
+    }
+    let t_p0 = match std.sys.Thread.spawn((pq0, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-0") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq1)
+            std.sync.Channel.release(move pq2)
+            std.sync.Channel.release(move pq3)
+            std.sync.Channel.release(move pq4)
+            std.sync.Channel.release(move pq5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let t_p1 = match std.sys.Thread.spawn((pq1, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-1") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq2)
+            std.sync.Channel.release(move pq3)
+            std.sync.Channel.release(move pq4)
+            std.sync.Channel.release(move pq5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let t_p2 = match std.sys.Thread.spawn((pq2, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-2") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.close(p1_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sys.Thread.join(move t_p1)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq3)
+            std.sync.Channel.release(move pq4)
+            std.sync.Channel.release(move pq5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let t_p3 = match std.sys.Thread.spawn((pq3, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-3") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.close(p1_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.close(p2_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sys.Thread.join(move t_p1)
+            std.sys.Thread.join(move t_p2)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq4)
+            std.sync.Channel.release(move pq5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let t_p4 = match std.sys.Thread.spawn((pq4, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-4") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.close(p1_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.close(p2_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.close(p3_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sys.Thread.join(move t_p1)
+            std.sys.Thread.join(move t_p2)
+            std.sys.Thread.join(move t_p3)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Channel.release(move pq5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let t_p5 = match std.sys.Thread.spawn((pq5, events_tx.share(), poster_dir.clone()), std.sys.Thread.Options { name: .Some("hematograph-poster-5") }, poster_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.close(p1_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.close(p2_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.close(p3_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.close(p4_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sys.Thread.join(move t_p1)
+            std.sys.Thread.join(move t_p2)
+            std.sys.Thread.join(move t_p3)
+            std.sys.Thread.join(move t_p4)
+            std.sync.Sink.release(move p5_tx)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            std.sync.Channel.release(move plays_ch)
+            return 1u8
+        }
+    }
+    let engine_home = "${std.sys.Env.var("HOME") ?? ""}/.local/share/hematograph/engine"
+    let t_play = match std.sys.Thread.spawn((plays_ch, events_tx.share(), engine_home), std.sys.Thread.Options { name: .Some("hematograph-play") }, playback_worker) {
+        .Ok(t) => t
+        .Err(std.sys.Thread.SpawnError { arg, .. }) => {
+            let (c, s2, _h) = arg
+            std.sync.Channel.release(move c)
+            std.sync.Sink.release(move s2)
+            std.sync.Sink.close(jobs_tx)
+            std.sync.Sink.release(move jobs_tx)
+            std.sync.Sink.close(p0_tx)
+            std.sync.Sink.release(move p0_tx)
+            std.sync.Sink.close(p1_tx)
+            std.sync.Sink.release(move p1_tx)
+            std.sync.Sink.close(p2_tx)
+            std.sync.Sink.release(move p2_tx)
+            std.sync.Sink.close(p3_tx)
+            std.sync.Sink.release(move p3_tx)
+            std.sync.Sink.close(p4_tx)
+            std.sync.Sink.release(move p4_tx)
+            std.sync.Sink.close(p5_tx)
+            std.sync.Sink.release(move p5_tx)
+            std.sys.Thread.join(move t_jobs)
+            std.sys.Thread.join(move t_p0)
+            std.sys.Thread.join(move t_p1)
+            std.sys.Thread.join(move t_p2)
+            std.sys.Thread.join(move t_p3)
+            std.sys.Thread.join(move t_p4)
+            std.sys.Thread.join(move t_p5)
+            std.sync.Sink.release(move events_tx)
+            std.sync.Channel.release(move events_ch)
+            std.sync.Sink.release(move plays_tx)
+            return 1u8
+        }
+    }
+    let poster_rr: u64 = 0
     while r.next(mut state,
         { _s, mut sh =>
             sh.window_with(Win.Main, "Hematograph", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1180.0, h: 760.0 }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: effective_theme(_s) })
+            if _s.pending > 0u64 { sh.every("pump", std.time.millis(16), Msg.Pump) }
+            if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(1200), Msg.ThemeTick) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
     ) {
+        let changed = false
+
+        if !state.jobs_out.is_empty() {
+            let jobs = state.jobs_out
+            state.jobs_out = []
+            for j in jobs { let _ = std.sync.Sink.send(jobs_tx, j.clone()) }
+        }
+        if !state.posters_out.is_empty() {
+            let titles = state.posters_out
+            state.posters_out = []
+            for t in titles {
+                let which = poster_rr % 6u64
+                poster_rr += 1u64
+                if which == 0u64 { let _ = std.sync.Sink.send(p0_tx, t.clone()) }
+                else if which == 1u64 { let _ = std.sync.Sink.send(p1_tx, t.clone()) }
+                else if which == 2u64 { let _ = std.sync.Sink.send(p2_tx, t.clone()) }
+                else if which == 3u64 { let _ = std.sync.Sink.send(p3_tx, t.clone()) }
+                else if which == 4u64 { let _ = std.sync.Sink.send(p4_tx, t.clone()) }
+                else { let _ = std.sync.Sink.send(p5_tx, t.clone()) }
+            }
+        }
+        if !state.plays_out.is_empty() {
+            let plays = state.plays_out
+            state.plays_out = []
+            for p in plays { let _ = std.sync.Sink.send(plays_tx, p.clone()) }
+        }
+
+        let draining = true
+        while draining {
+            match events_ch.try_recv() {
+                .Ok(ev) => { if apply_event(mut state, move ev) { changed = true } }
+                .Err(_) => { draining = false }
+            }
+        }
+
         let uploaded = false
         r.with_window(Win.Main) { mut w =>
             if !state.font_ready {
                 let _ = w.font(ui.FACE_USER, "JetBrains Mono", 0u8)
+                let _ = w.font(ui.FACE_USER + 1u8, "JetBrains Mono", 1u8)
+                let _ = w.font(ui.FACE_USER + 2u8, "JetBrains Mono", 3u8)
                 state.font_ready = true
+                uploaded = true
             }
             for p in mut state.posters {
                 if p.id.is_none() && !p.pixels.is_empty() {
@@ -463,7 +1894,35 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
                 }
             }
         }
-        if uploaded { r.invalidate_all() }
+        if uploaded { changed = true }
+        if changed { r.invalidate_all() }
     }
+
+    std.sync.Sink.close(jobs_tx)
+    std.sync.Sink.release(move jobs_tx)
+    std.sync.Sink.close(p0_tx)
+    std.sync.Sink.release(move p0_tx)
+    std.sync.Sink.close(p1_tx)
+    std.sync.Sink.release(move p1_tx)
+    std.sync.Sink.close(p2_tx)
+    std.sync.Sink.release(move p2_tx)
+    std.sync.Sink.close(p3_tx)
+    std.sync.Sink.release(move p3_tx)
+    std.sync.Sink.close(p4_tx)
+    std.sync.Sink.release(move p4_tx)
+    std.sync.Sink.close(p5_tx)
+    std.sync.Sink.release(move p5_tx)
+    std.sync.Sink.close(plays_tx)
+    std.sync.Sink.release(move plays_tx)
+    let _ = std.sys.Thread.join(move t_jobs)
+    let _ = std.sys.Thread.join(move t_p0)
+    let _ = std.sys.Thread.join(move t_p1)
+    let _ = std.sys.Thread.join(move t_p2)
+    let _ = std.sys.Thread.join(move t_p3)
+    let _ = std.sys.Thread.join(move t_p4)
+    let _ = std.sys.Thread.join(move t_p5)
+    let _ = std.sys.Thread.join(move t_play)
+    std.sync.Sink.release(move events_tx)
+    std.sync.Channel.release(move events_ch)
     0
 }

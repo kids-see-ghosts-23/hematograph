@@ -43,7 +43,11 @@ pub fn Source.unique(move all: Vec<Source>) -> Vec<Source> {
         let key = s.key()
         let found = out.find_index { o => o.key() == key }
         match found {
-            .Some(i) => if out[i].seeders is .None && s.seeders is .Some(_) { out[i] = s }
+            .Some(i) => {
+                let had = out[i].seeders ?? 0u32
+                let has = s.seeders ?? 0u32
+                if (s.seeders is .Some(_) && has > had) || (out[i].seeders is .None && s.seeders is .Some(_) && has > 0u32) { out[i] = s }
+            }
             .None => out.push(s)
         }
     }
@@ -80,21 +84,19 @@ pub fn Source.line(s: Source) -> str {
     std.text.join(parts, "  ·  ")
 }
 
-/// One number per criterion; smaller wins. Decided in order: failed, playable, dead, language, camera, thin swarm,
-/// wanted quality, trust, steady playback, picture richness for its size, swarm.
-priv fn rank_key(s: Source, w: Wants) -> [u64; 11] {
+/// One number per criterion; smaller wins. Decided in order: failed, playable, dead, language, camera,
+/// wanted quality (1080p exact first), highest seed count, trusted add-on, then swarm per GB.
+/// Bitrate guesses never outrank a well-seeded print at the target quality.
+priv fn rank_key(s: Source, w: Wants) -> [u64; 9] {
     let failed: u64 = if w.failed.contains(s.key()) { 1 } else { 0 }
     let unsupported: u64 = if s.facts.supported() && !s.facts.sample { 0 } else { 1 }
     let dead: u64 = if s.seeders is .Some(0) { 1 } else { 0 }
     let language: u64 = if s.facts.mentions_language(w.speech) && !s.facts.dubbed { 0 } else { 1 }
     let camera: u64 = if s.facts.origin is .Cam { 1 } else { 0 }
-    let thin: u64 = if s.seeders is .Some(n) && n < 5 { 1 } else { 0 }
     let quality: u64 = quality_distance(s.facts.quality, w.quality)
+    let seed_gap: u64 = 1_000_000u64 - std.num.min(s.seeders ?? 0u32, 1_000_000u32).to_u64()
     let trust: u64 = w.order.find_index { o => o == s.from } ?? w.order.len()
-    let smooth = s.runs_smooth(w)
-    let stop_start: u64 = if smooth { 0 } else { 1 }
-    let richness: u64 = if smooth { 10 - s.picture_richness(w) } else { 0 }
-    [failed, unsupported, dead, language, camera, thin, quality, trust, stop_start, richness, std.u64.MAX - s.crowd()]
+    [failed, unsupported, dead, language, camera, quality, seed_gap, trust, std.u64.MAX - s.crowd()]
 }
 
 priv fn quality_distance(has: Quality, want: Quality) -> u64 {
@@ -102,40 +104,6 @@ priv fn quality_distance(has: Quality, want: Quality) -> u64 {
     let h = has.rank()
     let w = want.rank()
     if h <= w { w - h } else { 4 + h - w }
-}
-
-/// About how long a feature runs, for guesses before playback learns the real duration.
-priv const TYPICAL_SECONDS: f64 = 6600.0
-/// Conservative per-peer rate and unknown line rate, in bytes per second.
-priv const PER_PEER: f64 = 60_000.0
-priv const UNKNOWN_LINE: f64 = 3_000_000.0
-/// Fewer peers than this and playback may stall.
-priv const COMFORTABLE_PEERS: u32 = 40
-/// Desired download speed over playback bitrate.
-priv const HEADROOM: f64 = 2.5
-
-priv fn Source.rate(s: Source, w: Wants) -> f64 {
-    let duration = if w.seconds > 60.0 { w.seconds } else { TYPICAL_SECONDS }
-    s.bytes.to_f64() / duration
-}
-
-priv fn Source.runs_smooth(s: Source, w: Wants) -> bool {
-    let need = s.rate(w) * HEADROOM
-    if s.seeders is .Some(n) && n < COMFORTABLE_PEERS { return need <= w.speed && w.speed > 0.0 }
-    let swarm = match s.seeders {
-        .Some(n) => n.to_f64() * PER_PEER
-        .None => UNKNOWN_LINE
-    }
-    let line = if w.speed > 0.0 { w.speed } else { UNKNOWN_LINE }
-    need <= swarm && need <= line
-}
-
-priv fn Source.picture_richness(s: Source, w: Wants) -> u64 {
-    if s.bytes == 0 { return 3 }
-    let efficient = match s.facts.picture { .H265 => 1.7, .AV1 => 2.0, .VP9 => 1.5, _ => 1.0 }
-    let enough = match s.facts.quality { .UltraHD => 32.0, .FullHD => 11.0, .HD => 5.0, .SD => 2.0, .Unknown => 5.0 }
-    let mbit = s.rate(w) * 8.0 / 1e6 * efficient
-    (std.f64.clamp(mbit / enough, 0.0, 1.0) * 10.0 + 0.5).to_u64()
 }
 
 priv fn Source.crowd(s: Source) -> u64 {
@@ -149,7 +117,7 @@ pub fn Wants.rank(w: Wants, mut all: Vec<Source>) {
     all.sort_by { a, b =>
         let (ka, kb) = (rank_key(a, w), rank_key(b, w))
         let answer: Ordering = .Equal
-        for i in 0..11u64 {
+        for i in 0..9u64 {
             if ka[i] != kb[i] { answer = ka[i].cmp(kb[i]); break }
         }
         answer

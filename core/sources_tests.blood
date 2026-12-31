@@ -1,0 +1,25 @@
+/// Ranking rules: 1080p first, then the highest seed count.
+namespace hematograph.core
+
+test "1080p wins and the most seeded 1080p print comes first" {
+    let wants = Wants { quality: .FullHD, speech: "eng", order: ["Torrentio"] }
+    let list: Vec<Source> = [
+        Source { name: "720p huge swarm", seeders: .Some(300u32), facts: SourceFacts.parse("Film.2020.720p.WEB-DL.x264") }
+        Source { name: "4k huge swarm", seeders: .Some(400u32), facts: SourceFacts.parse("Film.2020.2160p.UHD.BluRay.x265") }
+        Source { name: "1080p few seeds", seeders: .Some(4u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264") }
+        Source { name: "1080p many seeds", seeders: .Some(120u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264") }
+        Source { name: "1080p dead", seeders: .Some(0u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264") }
+    ]
+    wants.rank(mut list)
+    assert list[0].name == "1080p many seeds"
+    assert list[1].name == "1080p few seeds"
+    assert list[4].name == "1080p dead"
+}
+
+test "duplicate sources keep the highest seed report" {
+    let first = Source { name: "same hash", hash: "abc123", seeders: .Some(3u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264") }
+    let better = Source { name: "same hash", hash: "abc123", seeders: .Some(90u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264") }
+    let unique = Source.unique([first, better])
+    assert unique.len() == 1
+    assert unique[0].seeders == .Some(90u32)
+}

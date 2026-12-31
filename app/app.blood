@@ -622,7 +622,7 @@ fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
     let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text), font: font(13.0, ui.FACE_REGULAR) })
     let top = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.xy(26.0, 16.0), border_w: 1.0, border: .Some(p.border) })
     let side = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.xy(14.0, 20.0), border_w: 1.0, border: .Some(p.border) })
-    let page = v.style(ui.Style { fade_enter: true, enter_dy: 10.0, animate: true })
+    let page = v.style(ui.Style {})
     let card = v.style(ui.Style {
         bg: .Some(p.surface)
         hover_bg: .Some(p.raised)
@@ -632,9 +632,6 @@ fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
         hover_border: .Some(p.accent.with_alpha(0.7))
         radius: 16.0
         pad: ui.Insets.all(10.0)
-        animate: true
-        fade_enter: true
-        enter_dy: 5.0
     })
     let card_plain = v.style(ui.Style {
         bg: .Some(p.surface)
@@ -643,7 +640,7 @@ fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
         radius: 16.0
         pad: ui.Insets.all(10.0)
     })
-    let poster = v.style(ui.Style { bg: .Some(p.raised), radius: 11.0, clip_children: true, fade_enter: true, animate: true })
+    let poster = v.style(ui.Style { bg: .Some(p.raised), radius: 11.0, clip_children: true })
     let ghost = v.style(ui.Style { bg: .Some(p.raised), radius: 11.0 })
     let ghost_line = v.style(ui.Style { bg: .Some(p.raised), radius: 5.0 })
     let ghost_row = v.style(ui.Style { bg: .Some(p.surface), radius: 12.0, border_w: 1.0, border: .Some(p.border) })
@@ -768,9 +765,6 @@ fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
         pad: ui.Insets.xy(14.0, 10.0)
         color: .Some(p.text)
         font: font(12.0, ui.FACE_MEDIUM)
-        fade_enter: true
-        enter_dy: 3.0
-        animate: true
     })
     let chip_base = ui.Style {
         bg: .Some(p.raised)
@@ -894,12 +888,18 @@ fn page_head(mut v: ui.View<Msg>, skin: Skin, eyebrow: str, title: str, sub: str
     }
 }
 
+fn poster_frame(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, skin: Skin) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: skin.poster }) { mut v =>
+        v.image("img", ui.Size { w, h }, img)
+    }
+}
+
 fn card(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, col: u64, skin: Skin, card_w: f32, poster_h: f32) {
     let poster_w = card_w - 20.0
     v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 10.0, style: skin.card }) { mut v =>
         v.on_click(Msg.Open(t.id.clone()))
         if poster_id(s, t.id) is .Some(img) {
-            v.image_styled("poster", ui.Size { w: poster_w, h: poster_h }, img, skin.poster)
+            poster_frame(mut v, "poster-frame", poster_w, poster_h, img, skin)
         } else {
             v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
         }
@@ -946,7 +946,7 @@ fn continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: 
     v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 8.0, style: skin.card }) { mut v =>
         v.on_click(Msg.Open(t.id.clone()))
         if poster_id(s, t.id) is .Some(img) {
-            v.image_styled("poster", ui.Size { w: poster_w, h: poster_h }, img, skin.poster)
+            poster_frame(mut v, "poster-frame", poster_w, poster_h, img, skin)
         } else {
             v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
         }
@@ -1119,7 +1119,7 @@ fn settings_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
         v.col("playback-sec", ui.Box { gap: 10.0 }) { mut v =>
             section_head(mut v, skin, "playback-head", "PLAYBACK", "STREAMING DEFAULTS")
             v.col("playback-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
-                setting_row(mut v, skin, "quality-row", "Quality", "Preferred print quality when sources are ranked.", s.settings.quality.words(), Msg.SetQuality(q))
+                setting_row(mut v, skin, "quality-row", "Quality", "Target quality; the most seeded print wins within it.", s.settings.quality.words(), Msg.SetQuality(q))
                 setting_row(mut v, skin, "subs-row", "Subtitles", "Show English subtitles when available.", if s.settings.subtitles.is_empty() { "Off" } else { "English" }, Msg.ToggleSubtitles)
                 setting_row(mut v, skin, "autoplay-row", "Autoplay next", "Start the next episode after the current one.", if s.settings.autoplay_next { "On" } else { "Off" }, Msg.ToggleAutoplay)
             }
@@ -1154,7 +1154,7 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
         v.col("hero", ui.Box { gap: 18.0, style: skin.group }) { mut v =>
             v.row("hero-row", ui.Box { gap: 20.0, align: .Start }) { mut v =>
                 if poster_id(s, t.id) is .Some(img) {
-                    v.image_styled("poster", ui.Size { w: 112.0, h: 168.0 }, img, skin.poster)
+                    poster_frame(mut v, "poster-frame", 112.0, 168.0, img, skin)
                 } else {
                     v.rect("poster-ghost", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 168.0 }, style: skin.ghost })
                 }
@@ -1208,7 +1208,7 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
             }
         }
         if ready {
-            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS" }
+            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS · ${s.settings.quality.words()} + TOP SEEDS" }
             section_head(mut v, skin, "sources-head", "PLAYABLE PRINTS", note)
             if s.sources_loading && s.sources.is_empty() {
                 ghost_source_rows(mut v, skin)
@@ -1880,9 +1880,13 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
         let uploaded = false
         r.with_window(Win.Main) { mut w =>
             if !state.font_ready {
-                let _ = w.font(ui.FACE_USER, "JetBrains Mono", 0u8)
-                let _ = w.font(ui.FACE_USER + 1u8, "JetBrains Mono", 1u8)
-                let _ = w.font(ui.FACE_USER + 2u8, "JetBrains Mono", 3u8)
+                let family = "JetBrainsMono Nerd Font"
+                let regular = w.font(ui.FACE_USER, family, 0u8)
+                if !regular { let _ = w.font(ui.FACE_USER, "JetBrains Mono", 0u8) }
+                let medium = w.font(ui.FACE_USER + 1u8, family, 1u8)
+                if !medium { let _ = w.font(ui.FACE_USER + 1u8, "JetBrains Mono", 1u8) }
+                let bold = w.font(ui.FACE_USER + 2u8, family, 3u8)
+                if !bold { let _ = w.font(ui.FACE_USER + 2u8, "JetBrains Mono", 3u8) }
                 state.font_ready = true
                 uploaded = true
             }

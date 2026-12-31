@@ -27,7 +27,7 @@ pub extern service Mpv {
 }
 
 /// How mpv is set up before a film begins. Ours alone: no user settings, no window, no keys, no scripts.
-priv const SET_UP: [(std.ffi.CStr, std.ffi.CStr); 27] = [
+priv const SET_UP: [(std.ffi.CStr, std.ffi.CStr); 32] = [
     (c"config", c"no"), (c"terminal", c"no"), (c"load-scripts", c"no"), (c"ytdl", c"no"), (c"osc", c"no"), (c"osd-level", c"0")
     (c"input-default-bindings", c"no"), (c"input-vo-keyboard", c"no"), (c"audio-file-auto", c"no"), (c"sub-auto", c"no")
     (c"vo", c"libmpv"), (c"hwdec", c"auto-copy-safe"), (c"profile", c"sw-fast"), (c"video-timing-offset", c"0")
@@ -35,6 +35,8 @@ priv const SET_UP: [(std.ffi.CStr, std.ffi.CStr); 27] = [
     (c"cache", c"yes"), (c"cache-secs", c"90"), (c"demuxer-readahead-secs", c"60"), (c"network-timeout", c"180"), (c"force-seekable", c"yes")
     (c"audio-client-name", c"Hematograph"), (c"user-agent", c"Mozilla/5.0")
     (c"sid", c"no"), (c"sub-visibility", c"yes"), (c"sub-font-size", c"42"), (c"sub-border-size", c"2.4")
+    (c"sub-color", c"#FFE45C"), (c"sub-border-color", c"#000000"), (c"sub-shadow-color", c"#000000"), (c"sub-shadow-offset", c"2")
+    (c"sub-ass-override", c"force")
 ]
 
 /// Properties mpv tells us about whenever they change, numbered from 1 as observed.

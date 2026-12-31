@@ -1303,6 +1303,7 @@ fn submit_search(mut s: State) {
     s.detail = .None
     s.selected_episode = .None
     s.results = []
+    s.filter = 0u8
     s.search_loading = true
     s.notice = ""
     s.jobs_out.push(Job.Search { q, gen: s.search_gen })
@@ -1365,13 +1366,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.detail_loading = false
             s.sources_gen += 1
             s.detail_gen += 1
-            let titles = s.library.saved_titles()
-            ensure_posters(mut s, titles)
-            let cont = s.library.continue_watching()
-            for g in cont { ensure_poster(mut s, g.title.clone()) }
-            let hist = s.library.history()
-            let end = std.num.min(hist.len(), 12u64)
-            for i in 0..end { ensure_poster(mut s, hist[i].title.clone()) }
+            ensure_library_posters(mut s)
         }
         Msg.Settings => {
             s.section = "SETTINGS"
@@ -1392,17 +1387,18 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.section = "SOURCES"
             s.notice = ""
             s.sources_loading = true
-            s.detail_loading = false
+            s.detail_loading = true
             s.sources_gen += 1
             s.detail_gen += 1
             ensure_poster(mut s, t.clone())
             if t.kind is .Series {
                 s.sources_loading = false
-                s.detail_loading = true
                 s.jobs_out.push(Job.Detail { title: t.clone(), gen: s.detail_gen })
                 s.pending += 1
             } else {
                 s.jobs_out.push(Job.Sources { title: t.clone(), video: "", gen: s.sources_gen })
+                s.pending += 1
+                s.jobs_out.push(Job.Detail { title: t.clone(), gen: s.detail_gen })
                 s.pending += 1
             }
         }
@@ -1500,9 +1496,11 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
                 s.detail = detail
                 s.detail_loading = false
                 if s.detail is .Some(d) {
-                    let seasons = d.seasons()
-                    if !seasons.is_empty() { s.season = seasons[0] }
-                } else {
+                    if t.kind is .Series {
+                        let seasons = d.seasons()
+                        if !seasons.is_empty() { s.season = seasons[0] }
+                    }
+                } else if t.kind is .Series {
                     s.notice = "Could not load episodes."
                 }
                 true
@@ -1540,8 +1538,9 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
             s.play_busy = false
             if ok {
                 let now = std.time.wall_ns() / 1_000_000_000
-                s.library.note(title, hematograph.core.Watch { video, label, position, at: now })
+                s.library.note(title.clone(), hematograph.core.Watch { video, label, position, at: now })
                 save_library(s.library.clone())
+                ensure_poster(mut s, title.clone())
             }
             s.notice = message
             true
@@ -1569,6 +1568,7 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
         jobs_out: [Job.Trending]
     }
     if !state.home.is_empty() { ensure_posters(mut state, state.home.clone()) }
+    ensure_library_posters(mut state)
 
     let jobs_ch = std.sync.Channel.unbounded<Job>()
     let jobs_tx = std.sync.Channel.sink(jobs_ch)

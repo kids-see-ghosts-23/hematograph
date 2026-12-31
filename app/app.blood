@@ -25,6 +25,28 @@ pub enum Msg {
     ThemeTick
     Filter(u8)
     DismissNotice
+    RemoveContinue(str)
+    DownloadSource(u64)
+    SearchPerson(str)
+    CycleSpeech
+    CyclePlayer
+    ToggleSkipIntros
+    CycleVolume
+    ToggleNotifications
+    CycleDisc
+    ToggleSidebar
+    TickNotice
+    ResetSettings
+    ClearSaved
+    RemoveWatch { id: str, video: str }
+    Downloads
+    RefreshDownloads
+    DownloadAction { hash: str, action: u8 }
+    AskConfirm(str)
+    Confirm
+    CancelConfirm
+    FocusSearch
+    Escape
 }
 
 enum Job {
@@ -32,6 +54,10 @@ enum Job {
     Search { q: str, gen: u64 }
     Detail { title: hematograph.core.Title, gen: u64 }
     Sources { title: hematograph.core.Title, video: str, gen: u64 }
+    Recommend { seeds: Vec<hematograph.core.Title>, gen: u64 }
+    Person { name: str, gen: u64 }
+    Downloads
+    DownloadAction { hash: str, action: u8 }
 }
 
 enum Event {
@@ -39,9 +65,13 @@ enum Event {
     Search { items: Vec<hematograph.core.Title>, gen: u64 }
     Detail { detail: Option<hematograph.core.Detail>, gen: u64, title_id: str }
     Sources { items: Vec<hematograph.core.Source>, gen: u64, title_id: str, video: str }
+    Recommend { items: Vec<hematograph.core.Title>, enriched: Vec<hematograph.core.Title>, gen: u64 }
     Poster { item: Poster }
     PlaybackNotice { text: str }
     PlaybackDone { title: hematograph.core.Title, video: str, label: str, position: f64, ok: bool, message: str }
+    DownloadDone { name: str, ok: bool, message: str }
+    Person { items: Vec<hematograph.core.Title>, gen: u64 }
+    Downloads { items: Vec<hematograph.engine.Torrent>, ok: bool, message: str }
 }
 
 struct PlayReq {
@@ -50,6 +80,9 @@ struct PlayReq {
     video: str
     label: str
     position: f64
+    download: bool = false
+    player: str = "mpv"
+    volume: f64 = 0.8
 }
 
 @derive(Copy, Eq)
@@ -82,6 +115,14 @@ pub struct State {
     query: str = ""
     home: Vec<hematograph.core.Title> = []
     results: Vec<hematograph.core.Title> = []
+    person: str = ""
+    downloads: Vec<hematograph.engine.Torrent> = []
+    downloads_loading: bool = false
+    downloads_error: str = ""
+    confirm: str = ""
+    auto_advance: bool = false
+    recommended: Vec<hematograph.core.Title> = []
+    rec_pool: Vec<hematograph.core.Title> = []
     sources: Vec<hematograph.core.Source> = []
     posters: Vec<Poster> = []
     selected: Option<hematograph.core.Title> = .None
@@ -106,6 +147,14 @@ pub struct State {
     search_gen: u64 = 0
     detail_gen: u64 = 0
     sources_gen: u64 = 0
+    rec_gen: u64 = 0
+    downloads_gen: u64 = 0
+    rec_key: str = ""
+    rec_loading: bool = false
+    download_busy: bool = false
+    notice_until_ms: u64 = 0
+    notice_error: bool = false
+    window_handle: u64 = 0
     search_tick: u64 = 0
     last_search: str = ""
 
@@ -223,6 +272,11 @@ fn search(q: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl, s
         }
     }
 }
+fn catalog_genre(kind: hematograph.core.Kind, genre: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl } {
+    let shown = hematograph.stremio.Shown { base: "https://v3-cinemeta.strem.io", kind, id: "top", name: "Top", searches: true }
+    let reply = hematograph.web.get(hematograph.stremio.catalog_url(shown, hematograph.stremio.CatalogQuery { genre: genre.clone() }), 8 * 1024 * 1024, 25) catch { _ => return [] }
+    hematograph.stremio.parse_catalog(reply.body) catch { _ => [] }
+}
 fn sources_for(title: hematograph.core.Title, video: str) -> Vec<hematograph.core.Source> needs { hematograph.web.Curl } {
     let id = if video.is_empty() { title.id.clone() } else { video }
     let reply = hematograph.web.get(hematograph.stremio.stream_url("https://torrentio.strem.fun", title.kind, id), 12 * 1024 * 1024, 30) catch { _ => return [] }
@@ -247,8 +301,63 @@ fn decode_poster(key: str, bytes: Vec<u8>) -> Poster {
 }
 fn poster_cache_path(dir: str, key: str) -> str { "${dir}/${key.replace("/", "_")}.img" }
 
-fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs, std.sys.Threads } {
-    let (jobs, out, home_cache) = arg
+fn person_matches(d: hematograph.core.Detail, wanted: str) -> bool {
+    for c in d.cast { if std.text.lower(c.clone()).contains(wanted.clone()) { return true } }
+    for c in d.directors { if std.text.lower(c.clone()).contains(wanted.clone()) { return true } }
+    false
+}
+
+/// Titles whose cast or directors mention `name`, checked against details so the
+/// result stays accurate even though Cinemeta searches titles rather than people.
+fn person_titles(name: str) -> Vec<hematograph.core.Title> needs { hematograph.web.Curl, std.sys.Threads } {
+    let wanted = std.text.lower(name.trim())
+    if wanted.is_empty() { return [] }
+    let pool = merge_titles(search(name.clone()), catalog())
+    let out: Vec<hematograph.core.Title> = []
+    let end = std.num.min(pool.len(), 12u64)
+    for i in 0..end {
+        let cand = pool[i].clone()
+        if detail_for(cand.clone()) is .Some(d) {
+            if person_matches(d.clone(), wanted.clone()) {
+                out.push(merge_title(cand, d.title))
+            }
+        }
+    }
+    out
+}
+
+fn read_downloads(engine_home: str) -> Event needs { hematograph.web.Curl, std.sys.Fs, std.sys.Net, hematograph.engine.Sockets } {
+    let engine = hematograph.engine.Engine.at(engine_home)
+    if !engine.is_up() {
+        return Event.Downloads { items: [], ok: false, message: "Engine is not running." }
+    }
+    match (try engine.torrents()).ok() {
+        .Some(items) => Event.Downloads { items, ok: true, message: "" }
+        .None => Event.Downloads { items: [], ok: false, message: "Could not read downloads." }
+    }
+}
+
+fn act_download(engine_home: str, hash: str, action: u8) -> Event needs { hematograph.web.Curl, std.sys.Fs, std.sys.Net, hematograph.engine.Sockets } {
+    let engine = hematograph.engine.Engine.at(engine_home)
+    if !engine.is_up() {
+        return Event.Downloads { items: [], ok: false, message: "Engine is not running." }
+    }
+    let done = if action == 0u8 {
+        match (try engine.pause(hash.clone())).ok() { .Some(_) => true, .None => false }
+    } else if action == 1u8 {
+        match (try engine.resume(hash.clone())).ok() { .Some(_) => true, .None => false }
+    } else {
+        match (try engine.drop(hash.clone())).ok() { .Some(_) => true, .None => false }
+    }
+    let note = if !done { "Could not update download." } else if action == 0u8 { "Download paused." } else if action == 1u8 { "Download resumed." } else { "Download removed." }
+    match (try engine.torrents()).ok() {
+        .Some(items) => Event.Downloads { items, ok: done, message: note }
+        .None => Event.Downloads { items: [], ok: false, message: note }
+    }
+}
+
+fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs, std.sys.Threads, std.sys.Net, hematograph.engine.Sockets } {
+    let (jobs, out, home_cache, engine_home) = arg
     loop {
         let next: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let .Some(job) = next else { break }
@@ -261,6 +370,33 @@ fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str))
             Job.Search { q, gen } => Event.Search { items: search(q), gen }
             Job.Detail { title, gen } => Event.Detail { detail: detail_for(title.clone()), gen, title_id: title.id }
             Job.Sources { title, video, gen } => Event.Sources { items: sources_for(title.clone(), video.clone()), gen, title_id: title.id, video }
+            Job.Recommend { seeds, gen } => {
+                let enriched: Vec<hematograph.core.Title> = []
+                let genres: Vec<str> = []
+                let end = std.num.min(seeds.len(), 6u64)
+                for i in 0..end {
+                    let seed = seeds[i].clone()
+                    let full = if seed.genres.is_empty() {
+                        match detail_for(seed.clone()) { .Some(d) => d.title, .None => seed.clone() }
+                    } else { seed.clone() }
+                    if !full.genres.is_empty() {
+                        enriched.push(full.clone())
+                        for g in full.genres {
+                            if !genres.contains(g) && genres.len() < 3u64 { genres.push(g.clone()) }
+                        }
+                    }
+                }
+                let items: Vec<hematograph.core.Title> = []
+                for g in genres {
+                    let genre = g.clone()
+                    for t in catalog_genre(hematograph.core.Kind.Movie, genre.clone()) { items.push(t.clone()) }
+                    for t in catalog_genre(hematograph.core.Kind.Series, genre.clone()) { items.push(t.clone()) }
+                }
+                Event.Recommend { items: merge_titles(items, []), enriched, gen }
+            }
+            Job.Person { name, gen } => Event.Person { items: person_titles(name), gen }
+            Job.Downloads => read_downloads(engine_home.clone())
+            Job.DownloadAction { hash, action } => act_download(engine_home.clone(), hash, action)
         }
         let _ = std.sync.Sink.send(out, move event)
     }
@@ -298,10 +434,23 @@ fn poster_worker(move arg: (std.sync.Channel<hematograph.core.Title>, std.sync.S
     0u64
 }
 
-fn launch_mpv(url: str, position: f64) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("mpv")
-    cmd.args.push("--force-window=yes")
-    if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
+fn launch_player(player: str, url: str, position: f64, volume: f64) -> bool needs { std.sys.Process } {
+    let chosen = if player.is_empty() { "mpv" } else { player }
+    let cmd = std.sys.command(chosen)
+    let vol = std.num.clamp(volume, 0.0, 1.0) * 100.0
+    if chosen == "mpv" {
+        cmd.args.push("--force-window=yes")
+        if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
+        cmd.args.push("--volume=${vol.to_i64()}")
+    } else if chosen == "vlc" {
+        if position >= 60.0 { cmd.args.push("--start-time=${position.to_i64()}") }
+    } else if chosen == "celluloid" {
+        if position >= 60.0 { cmd.args.push("--mpv-start=${position.to_i64()}") }
+    } else if chosen == "haruna" {
+        if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
+    } else {
+        return false
+    }
     cmd.args.push(url.clone())
     let _ = std.sys.Process.run(cmd) catch { _ => return false }
     true
@@ -311,7 +460,32 @@ fn play_done(out: std.sync.Sink<Event>, title: hematograph.core.Title, video: st
     let _ = std.sync.Sink.send(out, Event.PlaybackDone { title: title.clone(), video: video.clone(), label: label.clone(), position, ok, message: message.clone() })
 }
 
+fn run_download(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) needs { std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+    if !job.source.is_torrent() {
+        let _ = std.sync.Sink.send(out, Event.DownloadDone { name: job.source.name.clone(), ok: false, message: "Only torrent sources can be downloaded." })
+        return
+    }
+    let engine = hematograph.engine.Engine.at(engine_home)
+    if !engine.is_up() {
+        let _ = std.sync.Sink.send(out, Event.DownloadDone { name: job.source.name.clone(), ok: false, message: "Engine is not running." })
+        return
+    }
+    match (try engine.download(job.source.clone(), 0)).ok() {
+        .Some(t) => {
+            let name = if t.name.is_empty() { job.source.name.clone() } else { t.name.clone() }
+            let _ = std.sync.Sink.send(out, Event.DownloadDone { name: name.clone(), ok: true, message: "Download started: ${name}" })
+        }
+        .None => {
+            let _ = std.sync.Sink.send(out, Event.DownloadDone { name: job.source.name.clone(), ok: false, message: "Could not start download." })
+        }
+    }
+}
+
 fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+    if job.download {
+        run_download(move job, out, engine_home)
+        return
+    }
     let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Preparing playback..." })
     if job.source.url.is_empty() {
         let engine = hematograph.engine.Engine.at(engine_home)
@@ -348,13 +522,13 @@ fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) 
         }
         let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
         let url = "http://127.0.0.1:7878/api/v1/torrents/${hash}/stream/${f.index}"
-        let ok = launch_mpv(url, job.position)
-        let msg = if ok { "Playback finished." } else { "Could not open the player." }
+        let ok = launch_player(job.player.clone(), url, job.position, job.volume)
+        let msg = if ok { "Playback finished." } else { "Could not open ${hematograph.core.player_words(job.player.clone())}." }
         play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
     } else {
         let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
-        let ok = launch_mpv(job.source.url.clone(), job.position)
-        let msg = if ok { "Playback finished." } else { "Could not open the player." }
+        let ok = launch_player(job.player.clone(), job.source.url.clone(), job.position, job.volume)
+        let msg = if ok { "Playback finished." } else { "Could not open ${hematograph.core.player_words(job.player.clone())}." }
         play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
     }
 }
@@ -405,6 +579,8 @@ fn save_settings(s: hematograph.core.Settings) needs { std.sys.Env, std.sys.Fs }
 fn find(s: State, id: str) -> Option<hematograph.core.Title> {
     for t in s.home { if t.id == id { return .Some(t.clone()) } }
     for t in s.results { if t.id == id { return .Some(t.clone()) } }
+    for t in s.recommended { if t.id == id { return .Some(t.clone()) } }
+    for t in s.rec_pool { if t.id == id { return .Some(t.clone()) } }
     for e in s.library.entries { if e.title.id == id { return .Some(e.title.clone()) } }
     .None
 }
@@ -438,6 +614,75 @@ fn ensure_library_posters(mut s: State) {
     let end = std.num.min(hist.len(), 12u64)
     for i in 0..end { ensure_poster(mut s, hist[i].title.clone()) }
 }
+fn merge_title(move old: hematograph.core.Title, move fresh: hematograph.core.Title) -> hematograph.core.Title {
+    hematograph.core.Title {
+        name: if fresh.name.is_empty() { old.name } else { fresh.name }
+        year: if fresh.year.is_empty() { old.year } else { fresh.year }
+        poster: if fresh.poster.is_empty() { old.poster } else { fresh.poster }
+        rating: if fresh.rating == 0 { old.rating } else { fresh.rating }
+        genres: if fresh.genres.is_empty() { old.genres } else { fresh.genres }
+        ..old
+    }
+}
+
+fn notify(mut s: State, text: str, error: bool) needs { std.sys.Clock } {
+    if text.is_empty() { return }
+    if !error && !s.settings.notifications { return }
+    s.notice = text.clone()
+    s.notice_error = error
+    let now_ms = (std.time.wall_ns() / 1_000_000).to_u64()
+    s.notice_until_ms = now_ms + if error { 8000u64 } else { 4000u64 }
+}
+
+fn clear_notice(mut s: State) {
+    s.notice = ""
+    s.notice_error = false
+    s.notice_until_ms = 0u64
+}
+
+fn refresh_recommendations(mut s: State) {
+    let seeds = s.library.taste_titles()
+    let pool = merge_titles(s.home, s.rec_pool)
+    s.recommended = hematograph.core.recommend_titles(seeds, pool, 12u64)
+    ensure_posters(mut s, s.recommended.clone())
+}
+
+fn rec_seed_key(seeds: Vec<hematograph.core.Title>) -> str {
+    let parts: Vec<str> = []
+    let end = std.num.min(seeds.len(), 6u64)
+    for i in 0..end {
+        let t = seeds[i]
+        let genres = std.text.join(t.genres, "|")
+        parts.push("${t.id}:${genres}")
+    }
+    std.text.join(parts, ";")
+}
+
+fn queue_recommend(mut s: State) {
+    let seeds = s.library.taste_titles()
+    if seeds.is_empty() {
+        s.recommended = []
+        s.rec_pool = []
+        s.rec_key = ""
+        s.rec_loading = false
+        s.rec_gen += 1
+        return
+    }
+    let key = rec_seed_key(seeds.clone())
+    if key == s.rec_key && !s.rec_pool.is_empty() { return }
+    if key == s.rec_key && s.rec_loading { return }
+    s.rec_key = key
+    s.rec_pool = []
+    s.rec_gen += 1
+    s.rec_loading = true
+    let send_seeds: Vec<hematograph.core.Title> = []
+    let end = std.num.min(seeds.len(), 6u64)
+    for i in 0..end { send_seeds.push(seeds[i].clone()) }
+    s.jobs_out.push(Job.Recommend { seeds: send_seeds, gen: s.rec_gen })
+    s.pending += 1
+    refresh_recommendations(mut s)
+}
+
 fn detail_facts(d: hematograph.core.Detail) -> str {
     let parts: Vec<str> = []
     if !d.runtime.is_empty() { parts.push(d.runtime.clone()) }
@@ -852,8 +1097,9 @@ fn make_skin(mut v: ui.View<Msg>, p: Palette) -> Skin {
     }
 }
 
-fn grid_metrics(w: f32) -> (u64, f32, f32) {
-    let content = std.num.max(w - 268.0, 280.0)
+fn grid_metrics(w: f32, sidebar_hidden: bool) -> (u64, f32, f32) {
+    let reserved = if sidebar_hidden { 64.0 } else { 268.0 }
+    let content = std.num.max(w - reserved, 280.0)
     let min_w = 156.0
     let gap = 16.0
     let fit = (content + gap) / (min_w + gap)
@@ -943,13 +1189,13 @@ fn continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: 
     } else if w.duration > 0.0 {
         if w.label.is_empty() { "Resume · ${pct}%" } else { "${w.label} · ${pct}%" }
     } else if !w.label.is_empty() { w.label.clone() } else { "Resume" }
-    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 8.0, style: skin.card }) { mut v =>
-        v.on_click(Msg.Open(t.id.clone()))
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 104.0 }, gap: 6.0, style: skin.card }) { mut v =>
         if poster_id(s, t.id) is .Some(img) {
             poster_frame(mut v, "poster-frame", poster_w, poster_h, img, skin)
         } else {
             v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
         }
+        v.on_click(Msg.Open(t.id.clone()))
         v.col("track", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: 4.0 }, style: skin.progress_track }) { mut v =>
             if frac > 0.0 {
                 let fill_w = std.num.min(std.num.max(poster_w * frac.to_f32(), 5.0), poster_w)
@@ -957,7 +1203,12 @@ fn continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: 
             }
         }
         v.text_box("name", t.name, .Fill, .Fixed { pt: 36.0 }, skin.name)
-        v.text("resume", resume, skin.meta)
+        v.on_click(Msg.Open(t.id.clone()))
+        v.row("meta-row", ui.Box { w: .Fixed { pt: poster_w }, align: .Center, gap: 6.0 }) { mut v =>
+            v.text("resume", resume, skin.meta)
+            v.space()
+            v.button_styled("remove", "Remove", skin.chip, Msg.RemoveContinue(t.id.clone()))
+        }
     }
 }
 
@@ -996,8 +1247,8 @@ fn empty_panel(mut v: ui.View<Msg>, skin: Skin, key: str, message: str, hint: st
 fn home_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
     v.col("page-home", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
         let busy = if s.home_loading { "LOADING" } else { "" }
-        page_head(mut v, skin, "TRENDING", "Discover", "Films and series from the open catalog.", busy)
-        if s.home.is_empty() {
+        page_head(mut v, skin, "FOR YOU", "Discover", "Films and series from the open catalog.", busy)
+        if s.home.is_empty() && s.recommended.is_empty() {
             if s.home_loading {
                 ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
             } else {
@@ -1011,13 +1262,24 @@ fn home_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, 
             let cont = s.library.continue_watching()
             if !cont.is_empty() {
                 let shown: Vec<hematograph.core.Going> = []
-                let end = std.num.min(cont.len(), cols)
+                let end = std.num.min(cont.len(), cols * 2u64)
                 for i in 0..end { shown.push(cont[i].clone()) }
                 section_head(mut v, skin, "cw-head", "CONTINUE WATCHING", "${cont.len()} IN PROGRESS")
                 continue_grid(mut v, shown, s, skin, cols, card_w, poster_h)
             }
-            section_head(mut v, skin, "trending-head", "TRENDING NOW", "${s.home.len()} TITLES")
-            title_grid(mut v, s.home, s, skin, cols, card_w, poster_h)
+            if !s.recommended.is_empty() {
+                let tastes = s.library.taste_titles()
+                let rec_note = if tastes.is_empty() { "FROM YOUR WATCH HISTORY" } else { "BECAUSE YOU WATCHED ${tastes[0].name}" }
+                section_head(mut v, skin, "rec-head", "RECOMMENDED FOR YOU", rec_note)
+                title_grid(mut v, s.recommended, s, skin, cols, card_w, poster_h)
+            } else if s.rec_loading {
+                section_head(mut v, skin, "rec-head", "RECOMMENDED FOR YOU", "FINDING MATCHES")
+                ghost_grid(mut v, 1u64, skin, cols, card_w, poster_h)
+            }
+            if !s.home.is_empty() {
+                section_head(mut v, skin, "trending-head", "TRENDING NOW", "${s.home.len()} TITLES")
+                title_grid(mut v, s.home, s, skin, cols, card_w, poster_h)
+            }
         }
     }
 }
@@ -1025,13 +1287,23 @@ fn home_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, 
 fn search_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f32, poster_h: f32) {
     v.col("page-search", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
         let q = s.query.trim()
-        let sub = if q.is_empty() { "Find a film or series." } else { "Results for “${q}”." }
+        let is_person = !s.person.is_empty()
+        let sub = if is_person { "Films and series featuring “${s.person}”." } else if q.is_empty() { "Find a film or series." } else { "Results for “${q}”." }
         let busy = if s.search_loading { "SEARCHING" } else { "" }
-        page_head(mut v, skin, "CATALOG", "Search", sub, busy)
+        page_head(mut v, skin, if is_person { "PEOPLE" } else { "CATALOG" }, if is_person { "People" } else { "Search" }, sub, busy)
+        if is_person && !s.search_loading {
+            v.row("person-bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.text("note", "Verified against cast and directors in the catalog.", skin.meta)
+                v.space()
+                v.button_styled("person-clear", "Back to search", skin.chip, Msg.ClearSearch)
+            }
+        }
         if s.search_loading {
             ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
         } else if s.results.is_empty() {
-            if s.query.trim().is_empty() {
+            if is_person {
+                empty_panel(mut v, skin, "person-empty", "NO TITLES FEATURING THIS PERSON", "Cinemeta only indexes titles, so try a title search as well.")
+            } else if s.query.trim().is_empty() {
                 empty_panel(mut v, skin, "search-idle", "SEARCH FOR A TITLE", "Type a name above and press Enter.")
             } else {
                 empty_panel(mut v, skin, "search-empty", "NO TITLES FOUND", "Try a shorter name or a different spelling.")
@@ -1088,6 +1360,7 @@ fn library_page(s: State, mut v: ui.View<Msg>, skin: Skin, cols: u64, card_w: f3
                         v.text_box("name", hist[i].title.name, .Fill, .Hug, skin.name)
                         let stamp = if hist[i].watch.label.is_empty() { "Watched" } else { hist[i].watch.label.clone() }
                         v.text("label", stamp, skin.meta)
+                        v.button_styled("forget", "Remove", skin.chip, Msg.RemoveWatch { id: hist[i].title.id.clone(), video: hist[i].watch.video.clone() })
                         v.text("arrow", "›", skin.accent_text)
                     }
                 }
@@ -1108,29 +1381,105 @@ fn setting_row(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, desc: str,
 
 fn settings_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
     let q = match s.settings.quality { .SD => hematograph.core.Quality.HD, .HD => hematograph.core.Quality.FullHD, .FullHD => hematograph.core.Quality.UltraHD, .UltraHD => hematograph.core.Quality.SD, .Unknown => hematograph.core.Quality.FullHD }
+    let volume_word = "${(s.settings.volume * 100.0).to_u64()}%"
+    let download_path = if s.settings.download_dir.is_empty() { "Default engine folder" } else { s.settings.download_dir.clone() }
     v.col("page-settings", ui.Box { gap: 22.0, style: skin.page }) { mut v =>
-        page_head(mut v, skin, "PREFERENCES", "Settings", "Appearance, playback and local data.", "")
+        page_head(mut v, skin, "PREFERENCES", "Settings", "Appearance, playback, recommendations and local data.", "")
         v.col("appearance-sec", ui.Box { gap: 10.0 }) { mut v =>
-            section_head(mut v, skin, "appearance-head", "APPEARANCE", "SYSTEM, NIGHT OR PAPER")
+            section_head(mut v, skin, "appearance-head", "APPEARANCE", "THEME AND LAYOUT")
             v.col("appearance-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
                 setting_row(mut v, skin, "look-row", "Theme", "Follow the desktop theme, or force Night or Paper.", look_words(s.settings.look), Msg.ToggleLook)
+                setting_row(mut v, skin, "sidebar-row", "Sidebar", "Show or hide the navigation sidebar.", if s.settings.sidebar_hidden { "Hidden" } else { "Visible" }, Msg.ToggleSidebar)
             }
         }
         v.col("playback-sec", ui.Box { gap: 10.0 }) { mut v =>
-            section_head(mut v, skin, "playback-head", "PLAYBACK", "STREAMING DEFAULTS")
+            section_head(mut v, skin, "playback-head", "PLAYBACK", "STREAMING AND PLAYER DEFAULTS")
             v.col("playback-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
-                setting_row(mut v, skin, "quality-row", "Quality", "Target quality; the most seeded print wins within it.", s.settings.quality.words(), Msg.SetQuality(q))
-                setting_row(mut v, skin, "subs-row", "Subtitles", "Show English subtitles when available.", if s.settings.subtitles.is_empty() { "Off" } else { "English" }, Msg.ToggleSubtitles)
+                setting_row(mut v, skin, "quality-row", "Quality", "Preferred print quality; best seeded match wins.", s.settings.quality.words(), Msg.SetQuality(q))
+                setting_row(mut v, skin, "speech-row", "Audio language", "Preferred spoken language when ranking torrents.", hematograph.core.language_words(s.settings.speech), Msg.CycleSpeech)
+                setting_row(mut v, skin, "subs-row", "Subtitles", "Preferred subtitle language (cycles through off and every language).", if s.settings.subtitles.is_empty() { "Off" } else { hematograph.core.language_words(s.settings.subtitles) }, Msg.ToggleSubtitles)
+                setting_row(mut v, skin, "player-row", "Media player", "External player used for films and episodes.", hematograph.core.player_words(s.settings.player), Msg.CyclePlayer)
                 setting_row(mut v, skin, "autoplay-row", "Autoplay next", "Start the next episode after the current one.", if s.settings.autoplay_next { "On" } else { "Off" }, Msg.ToggleAutoplay)
+                setting_row(mut v, skin, "skip-row", "Skip intros", "Offer to skip intros and recaps when known.", if s.settings.skip_intros { "On" } else { "Off" }, Msg.ToggleSkipIntros)
+                setting_row(mut v, skin, "volume-row", "Volume", "Default player volume.", volume_word, Msg.CycleVolume)
+                setting_row(mut v, skin, "notify-row", "Notifications", "Show brief notices for completed actions.", if s.settings.notifications { "On" } else { "Off" }, Msg.ToggleNotifications)
             }
         }
         v.col("data-sec", ui.Box { gap: 10.0 }) { mut v =>
-            section_head(mut v, skin, "data-head", "DATA", "LOCAL FILES")
+            section_head(mut v, skin, "data-head", "DATA AND STORAGE", download_path)
             v.col("data-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
-                setting_row(mut v, skin, "clear-row", "Watch history", "Clear progress and history. Saved titles stay.", "Clear history", Msg.ClearHistory)
+                setting_row(mut v, skin, "disc-row", "Download budget", "Disk budget for torrent downloads.", "${s.settings.disc_gb} GB", Msg.CycleDisc)
+                setting_row(mut v, skin, "clear-row", "Watch history", "Clear progress and history. Saved titles stay.", "Clear history", Msg.AskConfirm("history"))
+                setting_row(mut v, skin, "clear-saved-row", "Saved titles", "Remove every title from your saved list.", "Clear saved", Msg.AskConfirm("saved"))
+                setting_row(mut v, skin, "reset-row", "Reset settings", "Restore every preference to its default value.", "Reset", Msg.AskConfirm("reset"))
             }
         }
     }
+}
+
+fn download_frac(t: hematograph.engine.Torrent) -> f32 {
+    let raw = if t.progress_pct > 1.0 { t.progress_pct / 100.0 } else { t.progress_pct }
+    std.num.clamp(raw, 0.0, 1.0).to_f32()
+}
+
+fn downloads_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
+    v.col("page-downloads", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
+        let busy = if s.downloads_loading { "REFRESHING" } else { "" }
+        page_head(mut v, skin, "LOCAL ENGINE", "Downloads", "Torrents fetched by the local engine. \"Pause\" keeps partial progress.", busy)
+        v.row("dl-actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.button_styled("dl-refresh", "Refresh", skin.button, Msg.RefreshDownloads)
+            v.space()
+            v.text("dl-hint", "Engine: 127.0.0.1:7878", skin.meta)
+        }
+        if !s.downloads_error.is_empty() {
+            v.col("dl-error", ui.Box { gap: 10.0, style: skin.group, align: .Center }) { mut v =>
+                v.text("msg", s.downloads_error, skin.section)
+                v.button_styled("dl-retry", "Try again", skin.primary, Msg.RefreshDownloads)
+            }
+        } else if s.downloads.is_empty() {
+            if s.downloads_loading {
+                ghost_source_rows(mut v, skin)
+            } else {
+                empty_panel(mut v, skin, "dl-empty", "NO DOWNLOADS YET", "Open a title and press Download on a torrent print.")
+            }
+        } else {
+            for i in 0..s.downloads.len() {
+                let t = s.downloads[i].clone()
+                let frac = download_frac(t.clone())
+                let pct = (frac * 100.0).to_u64()
+                let paused = t.state == "paused"
+                let parts: Vec<str> = []
+                parts.push(if t.finished { "Complete" } else if t.state.is_empty() { "${pct}%" } else { "${t.state} · ${pct}%" })
+                if t.total_bytes > 0u64 { parts.push("${hematograph.core.size_words(t.downloaded_bytes)} / ${hematograph.core.size_words(t.total_bytes)}") }
+                if t.download_bps > 0u64 { parts.push("${hematograph.core.size_words(t.download_bps)}/s") }
+                if t.peers.live > 0u32 { parts.push("${t.peers.live} peers") }
+                let meta = std.text.join(parts, "  ·  ")
+                v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: skin.src_row }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        v.text_box("name", if t.name.is_empty() { t.info_hash.clone() } else { t.name.clone() }, .Fill, .Hug, skin.name)
+                        v.text_box("meta", meta, .Fill, .Hug, skin.meta)
+                        v.col("track", ui.Box { h: .Fixed { pt: 4.0 }, style: skin.progress_track }) { mut v =>
+                            if frac > 0.0 {
+                                v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(200.0 * frac, 5.0) }, h: .Fixed { pt: 4.0 }, style: skin.progress_fill })
+                            }
+                        }
+                    }
+                    v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        v.button_styled("toggle", if paused { "Resume" } else { "Pause" }, skin.button, Msg.DownloadAction { hash: t.info_hash.clone(), action: if paused { 1u8 } else { 0u8 } })
+                        v.button_styled("remove", "Remove", skin.chip, Msg.AskConfirm("remove:${t.info_hash}"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn confirm_prompt(key: str) -> str {
+    if key == "history" { "Clear watch history and progress? Saved titles stay." }
+    else if key == "saved" { "Remove every saved title from your library?" }
+    else if key == "reset" { "Reset every setting to its default value?" }
+    else if key.starts_with("remove:") { "Remove this download and delete its files?" }
+    else { "Are you sure?" }
 }
 
 fn ghost_source_rows(mut v: ui.View<Msg>, skin: Skin) {
@@ -1141,10 +1490,36 @@ fn ghost_source_rows(mut v: ui.View<Msg>, skin: Skin) {
     }
 }
 
+fn person_chips(mut v: ui.View<Msg>, skin: Skin, key: str, label: str, names: Vec<str>) {
+    if names.is_empty() { return }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", label, skin.accent_text)
+        let rows = (names.len() + 2u64) / 3u64
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for c in 0..3u64 {
+                    let ix = r * 3u64 + c
+                    if ix < names.len() {
+                        v.button_styled("person-${ix}", names[ix], skin.chip, Msg.SearchPerson(names[ix].clone()))
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
     v.col("page-sources", ui.Box { gap: 20.0, style: skin.page }) { mut v =>
         let .Some(t) = s.selected.clone() else { return }
+        let resume_video = if s.selected_episode is .Some(e) { e.id.clone() } else { t.id.clone() }
+        let resume_at = s.library.resume_position(t.id.clone(), resume_video)
+        if resume_at >= 60.0 {
+            let total = resume_at.to_i64()
+            let mins = total / 60
+            let secs = total % 60
+            let sec_word = if secs < 10 { "0${secs}" } else { "${secs}" }
+            v.text("resume-note", "Resume from ${mins}:${sec_word}", skin.meta)
+        }
         v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             v.button_styled("back", "←  Back", skin.ghost_btn, Msg.Back)
             v.space()
@@ -1166,10 +1541,19 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
                     if !byline.is_empty() { v.text("byline", byline, skin.meta) }
                     if s.detail is .Some(d) {
                         if !d.synopsis.is_empty() { v.text_box("synopsis", d.synopsis, .Fill, .Fixed { pt: 62.0 }, skin.sub) }
-                        let facts = detail_facts(d)
-                        if !facts.is_empty() { v.text_box("facts", facts, .Fill, .Hug, skin.faint_text) }
+                        if !d.runtime.is_empty() { v.text("runtime", d.runtime, skin.faint_text) }
                     }
                 }
+            }
+            if s.detail is .Some(d) {
+                let directors: Vec<str> = []
+                let dend = std.num.min(d.directors.len(), 6u64)
+                for i in 0..dend { directors.push(d.directors[i].clone()) }
+                person_chips(mut v, skin, "directors", "DIRECTORS · CLICK TO SEARCH", directors)
+                let cast: Vec<str> = []
+                let cend = std.num.min(d.cast.len(), 9u64)
+                for i in 0..cend { cast.push(d.cast[i].clone()) }
+                person_chips(mut v, skin, "cast", "CAST · CLICK TO SEARCH", cast)
             }
         }
         if t.kind is .Series {
@@ -1208,7 +1592,7 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
             }
         }
         if ready {
-            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS · ${s.settings.quality.words()} + TOP SEEDS" }
+            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS · ${s.settings.quality.words()} · ${hematograph.core.language_words(s.settings.speech)} · BEST FIRST" }
             section_head(mut v, skin, "sources-head", "PLAYABLE PRINTS", note)
             if s.sources_loading && s.sources.is_empty() {
                 ghost_source_rows(mut v, skin)
@@ -1230,7 +1614,10 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
                                 v.text_box("meta", src.line(), .Fill, .Hug, skin.meta)
                             }
                             if i == 0 { v.text("best", "BEST", skin.badge) }
-                            v.button_styled("play", "Play", if i == 0 { skin.primary } else { skin.button }, Msg.PlaySource(i))
+                            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                if src.is_torrent() { v.button_styled("download", "Download", skin.button, Msg.DownloadSource(i)) }
+                                v.button_styled("play", "Play", if i == 0 { skin.primary } else { skin.button }, Msg.PlaySource(i))
+                            }
                         }
                     }
                 }
@@ -1239,25 +1626,30 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
+fn draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods {}, Msg.FocusSearch)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
     let p = palette(s)
     let skin = make_skin(mut v, p)
     let vp = v.vp()
-    let (cols, card_w, poster_h) = grid_metrics(vp.w)
+    let (cols, card_w, poster_h) = grid_metrics(vp.w, s.settings.sidebar_hidden)
     let nav_section = if s.section == "SOURCES" { s.return_section.clone() } else { s.section.clone() }
     let home_on = nav_section == "HOME" || nav_section == "SEARCH"
+    let search_id = ui.Id.root().child("root").child("top").child("search")
     v.col("root", ui.Box { h: .Fill, style: skin.root }) { mut v =>
         v.row("top", ui.Box { h: .Fixed { pt: 72.0 }, gap: 14.0, align: .Center, style: skin.top }) { mut v =>
             v.row("brand-wrap", ui.Box { gap: 9.0, align: .Center }) { mut v =>
                 v.rect("mark", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 18.0 }, style: skin.bar })
                 v.button_styled("brand", "HEMATOGRAPH", skin.brand, Msg.Home)
             }
-            v.field("search", "Search films and series", s.query, ui.FieldSpec { w: .Fill, style: skin.field, font: .Some(font(13.0, ui.FACE_REGULAR)) }, { move q => Msg.Search(q) })
+            v.button_styled("sidebar-toggle", if s.settings.sidebar_hidden { "Show menu" } else { "Hide menu" }, skin.ghost_btn, Msg.ToggleSidebar)
+            v.field("search", "Search films, series or people", s.query, ui.FieldSpec { w: .Fill, style: skin.field, font: .Some(font(13.0, ui.FACE_REGULAR)) }, { move q => Msg.Search(q) })
             if !s.query.is_empty() { v.button_styled("clear", "Clear", skin.ghost_btn, Msg.ClearSearch) }
             v.button_styled("go", "Search", skin.primary, Msg.Submit)
             v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit)
         }
-        if !s.notice.is_empty() {
+        if !s.notice.is_empty() && (s.settings.notifications || s.notice_error) {
             v.row("notice-wrap", ui.Box { h: .Hug, pad: ui.Insets.xy(26.0, 8.0) }) { mut v =>
                 v.row("notice", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: skin.banner }) { mut v =>
                     v.text_box("text", s.notice, .Fill, .Hug, skin.name)
@@ -1265,20 +1657,34 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        if !s.confirm.is_empty() {
+            v.row("confirm-wrap", ui.Box { h: .Hug, pad: ui.Insets.xy(26.0, 8.0) }) { mut v =>
+                v.row("confirm", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: skin.banner }) { mut v =>
+                    v.text_box("confirm-text", confirm_prompt(s.confirm.clone()), .Fill, .Hug, skin.name)
+                    v.button_styled("confirm-yes", "Confirm", skin.primary, Msg.Confirm)
+                    v.button_styled("confirm-no", "Cancel", skin.ghost_btn, Msg.CancelConfirm)
+                }
+            }
+        }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
-            v.col("side", ui.Box { w: .Fixed { pt: 204.0 }, h: .Fill, gap: 8.0, style: skin.side }) { mut v =>
-                v.text("label", "BROWSE", skin.side_label)
-                v.button_box("home", "Home", .Fill, .Fixed { pt: 42.0 }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
-                v.button_box("library", "Library", .Fill, .Fixed { pt: 42.0 }, if nav_section == "LIBRARY" { skin.nav_on } else { skin.nav }, Msg.Library)
-                v.button_box("settings", "Settings", .Fill, .Fixed { pt: 42.0 }, if nav_section == "SETTINGS" { skin.nav_on } else { skin.nav }, Msg.Settings)
-                v.space()
-                v.row("foot-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: skin.bar })
-                    v.text("foot", "LOCAL CINEMA", skin.side_label)
+            if !s.settings.sidebar_hidden {
+                v.col("side", ui.Box { w: .Fixed { pt: 204.0 }, h: .Fill, gap: 8.0, style: skin.side }) { mut v =>
+                    v.text("label", "BROWSE", skin.side_label)
+                    v.button_box("home", "Home", .Fill, .Fixed { pt: 42.0 }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
+                    v.button_box("library", "Library", .Fill, .Fixed { pt: 42.0 }, if nav_section == "LIBRARY" { skin.nav_on } else { skin.nav }, Msg.Library)
+                    let dl_label = if s.downloads.is_empty() { "Downloads" } else { "Downloads  ${s.downloads.len()}" }
+                    v.button_box("downloads", dl_label, .Fill, .Fixed { pt: 42.0 }, if nav_section == "DOWNLOADS" { skin.nav_on } else { skin.nav }, Msg.Downloads)
+                    v.button_box("settings", "Settings", .Fill, .Fixed { pt: 42.0 }, if nav_section == "SETTINGS" { skin.nav_on } else { skin.nav }, Msg.Settings)
+                    v.space()
+                    v.row("foot-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: skin.bar })
+                        v.text("foot", "LOCAL CINEMA", skin.side_label)
+                    }
                 }
             }
             v.scroll("content", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.xy(32.0, 26.0) }) { mut v =>
                 if s.section == "SOURCES" { source_page(s, mut v, skin) }
+                else if s.section == "DOWNLOADS" { downloads_page(s, mut v, skin) }
                 else if s.section == "LIBRARY" { library_page(s, mut v, skin, cols, card_w, poster_h) }
                 else if s.section == "SETTINGS" { settings_page(s, mut v, skin) }
                 else if s.section == "SEARCH" { search_page(s, mut v, skin, cols, card_w, poster_h) }
@@ -1286,12 +1692,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+    let hov = v.hovered()
+    let cursor = if hov.is_none() { ui.PointerCursor.Default } else if hov == search_id { ui.PointerCursor.Text } else { ui.PointerCursor.Pointer }
+    if s.window_handle != 0u64 { let _ = ui.WindowHost.set_cursor(s.window_handle, cursor.raw()) }
 }
 
-fn submit_search(mut s: State) {
+fn submit_search(mut s: State) needs { std.sys.Clock } {
     let q = s.query.trim().clone()
     if q.is_empty() {
-        s.notice = "Type a title first."
+        notify(mut s, "Type a title first.", true)
         return
     }
     s.search_tick += 1
@@ -1303,9 +1712,10 @@ fn submit_search(mut s: State) {
     s.detail = .None
     s.selected_episode = .None
     s.results = []
+    s.person = ""
     s.filter = 0u8
     s.search_loading = true
-    s.notice = ""
+    clear_notice(mut s)
     s.jobs_out.push(Job.Search { q, gen: s.search_gen })
     s.pending += 1
 }
@@ -1324,19 +1734,128 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             }
         }
         Msg.Submit => submit_search(mut s)
+        Msg.SearchPerson(name) => {
+            s.search_tick += 1
+            s.search_gen += 1
+            s.query = name.clone()
+            s.person = name.clone()
+            s.last_search = name.clone()
+            s.section = "SEARCH"
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.results = []
+            s.person = name.clone()
+            s.filter = 0u8
+            s.search_loading = true
+            clear_notice(mut s)
+            s.jobs_out.push(Job.Person { name: s.person.clone(), gen: s.search_gen })
+            s.pending += 1
+        }
         Msg.ClearSearch => {
             s.search_tick += 1
             s.search_gen += 1
             s.query = ""
             s.results = []
+            s.person = ""
             s.search_loading = false
             s.last_search = ""
-            s.notice = ""
+            clear_notice(mut s)
             if s.section == "SEARCH" { s.section = "HOME" }
+        }
+        Msg.Downloads => {
+            s.section = "DOWNLOADS"
+            s.selected = .None
+            s.sources = []
+            s.detail = .None
+            s.selected_episode = .None
+            s.confirm = ""
+            clear_notice(mut s)
+            s.downloads_loading = true
+            s.jobs_out.push(Job.Downloads)
+            s.pending += 1
+        }
+        Msg.RefreshDownloads => {
+            s.downloads_loading = true
+            s.jobs_out.push(Job.Downloads)
+            s.pending += 1
+        }
+        Msg.DownloadAction { hash, action } => {
+            s.confirm = ""
+            s.jobs_out.push(Job.DownloadAction { hash, action })
+            s.pending += 1
+        }
+        Msg.AskConfirm(key) => { s.confirm = key }
+        Msg.CancelConfirm => { s.confirm = "" }
+        Msg.FocusSearch => {
+            let target = ui.Id.root().child("root").child("top").child("search")
+            cmds.focus(target)
+        }
+        Msg.Escape => {
+            if !s.confirm.is_empty() {
+                s.confirm = ""
+            } else if s.section == "SOURCES" {
+                s.section = s.return_section.clone()
+                s.selected = .None
+                s.sources = []
+                s.detail = .None
+                s.selected_episode = .None
+                s.sources_loading = false
+                s.detail_loading = false
+                clear_notice(mut s)
+                s.sources_gen += 1
+                s.detail_gen += 1
+            } else if s.section == "SEARCH" {
+                s.search_tick += 1
+                s.search_gen += 1
+                s.query = ""
+                s.results = []
+                s.person = ""
+                s.search_loading = false
+                s.last_search = ""
+                s.section = "HOME"
+            } else if s.section != "HOME" {
+                s.section = "HOME"
+                s.selected = .None
+                clear_notice(mut s)
+            } else {
+                clear_notice(mut s)
+            }
+        }
+        Msg.Confirm => {
+            let key = s.confirm.clone()
+            s.confirm = ""
+            if key == "history" {
+                s.library.clear_history()
+                save_library(s.library.clone())
+                refresh_recommendations(mut s)
+                queue_recommend(mut s)
+                notify(mut s, "Watch history cleared.", false)
+            } else if key == "saved" {
+                s.library.clear_saved()
+                save_library(s.library.clone())
+                notify(mut s, "Saved titles cleared.", false)
+            } else if key == "reset" {
+                s.settings = hematograph.core.Settings {}
+                if s.settings.look is .System { s.sys = system_colors() }
+                save_settings(s.settings.clone())
+                notify(mut s, "Settings reset to defaults.", false)
+            } else if key.starts_with("remove:") {
+                let hash = key[7..].clone()
+                s.jobs_out.push(Job.DownloadAction { hash, action: 2u8 })
+                s.pending += 1
+            }
         }
         Msg.Pump => {}
         Msg.Filter(f) => { s.filter = f }
-        Msg.DismissNotice => { s.notice = "" }
+        Msg.DismissNotice => { clear_notice(mut s) }
+        Msg.TickNotice => {
+            let now_ms = (std.time.wall_ns() / 1_000_000).to_u64()
+            if !s.notice.is_empty() && s.notice_until_ms > 0u64 && now_ms >= s.notice_until_ms {
+                clear_notice(mut s)
+            }
+        }
         Msg.RetryHome => {
             s.home_loading = true
             s.jobs_out.push(Job.Trending)
@@ -1349,7 +1868,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.sources = []
             s.detail = .None
             s.selected_episode = .None
-            s.notice = ""
+            clear_notice(mut s)
             s.sources_loading = false
             s.detail_loading = false
             s.sources_gen += 1
@@ -1362,6 +1881,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.sources = []
             s.detail = .None
             s.selected_episode = .None
+            clear_notice(mut s)
             s.sources_loading = false
             s.detail_loading = false
             s.sources_gen += 1
@@ -1374,8 +1894,13 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.sources = []
             s.detail = .None
             s.selected_episode = .None
+            clear_notice(mut s)
             s.sources_loading = false
             s.detail_loading = false
+        }
+        Msg.ToggleSidebar => {
+            s.settings.sidebar_hidden = !s.settings.sidebar_hidden
+            save_settings(s.settings.clone())
         }
         Msg.Open(id) => {
             let .Some(t) = find(s, id) else { return }
@@ -1385,7 +1910,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.detail = .None
             s.selected_episode = .None
             s.section = "SOURCES"
-            s.notice = ""
+            clear_notice(mut s)
             s.sources_loading = true
             s.detail_loading = true
             s.sources_gen += 1
@@ -1410,7 +1935,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.selected_episode = .Some(e.clone())
             s.sources = []
             s.sources_loading = true
-            s.notice = ""
+            clear_notice(mut s)
             s.sources_gen += 1
             s.jobs_out.push(Job.Sources { title: t, video: e.id.clone(), gen: s.sources_gen })
             s.pending += 1
@@ -1420,7 +1945,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.selected_episode = .None
             s.sources = []
             s.sources_loading = false
-            s.notice = ""
+            clear_notice(mut s)
             s.sources_gen += 1
         }
         Msg.Back => {
@@ -1431,7 +1956,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.selected_episode = .None
             s.sources_loading = false
             s.detail_loading = false
-            s.notice = ""
+            clear_notice(mut s)
             s.sources_gen += 1
             s.detail_gen += 1
         }
@@ -1440,11 +1965,39 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             let now = (std.time.wall_ns() / 1_000_000_000)
             let saved = s.library.toggle_saved(t, now)
             save_library(s.library.clone())
-            s.notice = if saved { "Saved to your library." } else { "Removed from your library." }
+            notify(mut s, if saved { "Saved to your library." } else { "Removed from your library." }, false)
+        }
+        Msg.RemoveWatch { id, video } => {
+            s.library.mark_unwatched(id, video)
+            save_library(s.library.clone())
+            refresh_recommendations(mut s)
+            queue_recommend(mut s)
+            notify(mut s, "Removed from watch history.", false)
+        }
+        Msg.RemoveContinue(id) => {
+            s.library.remove_from_continue(id)
+            save_library(s.library.clone())
+            refresh_recommendations(mut s)
+            queue_recommend(mut s)
+            notify(mut s, "Removed from Continue Watching.", false)
         }
         Msg.SetQuality(q) => { s.settings.quality = q; save_settings(s.settings.clone()) }
-        Msg.ToggleSubtitles => { s.settings.subtitles = if s.settings.subtitles.is_empty() { "eng" } else { "" }; save_settings(s.settings.clone()) }
+        Msg.ToggleSubtitles => { s.settings.subtitles = hematograph.core.next_subtitle(s.settings.subtitles.clone()); save_settings(s.settings.clone()) }
+        Msg.CycleSpeech => { s.settings.speech = hematograph.core.next_language(s.settings.speech.clone()); save_settings(s.settings.clone()) }
+        Msg.CyclePlayer => { s.settings.player = hematograph.core.next_player(s.settings.player.clone()); save_settings(s.settings.clone()) }
         Msg.ToggleAutoplay => { s.settings.autoplay_next = !s.settings.autoplay_next; save_settings(s.settings.clone()) }
+        Msg.ToggleSkipIntros => { s.settings.skip_intros = !s.settings.skip_intros; save_settings(s.settings.clone()) }
+        Msg.ToggleNotifications => { s.settings.notifications = !s.settings.notifications; save_settings(s.settings.clone()) }
+        Msg.CycleVolume => {
+            let v = s.settings.volume
+            s.settings.volume = if v < 0.55 { 0.7 } else if v < 0.75 { 0.8 } else if v < 0.85 { 0.9 } else if v < 0.95 { 1.0 } else { 0.5 }
+            save_settings(s.settings.clone())
+        }
+        Msg.CycleDisc => {
+            let d = s.settings.disc_gb
+            s.settings.disc_gb = if d < 20 { 20u32 } else if d < 50 { 50u32 } else if d < 100 { 100u32 } else { 10u32 }
+            save_settings(s.settings.clone())
+        }
         Msg.ToggleLook => {
             s.settings.look = s.settings.look.next()
             if s.settings.look is .System { s.sys = system_colors() }
@@ -1457,56 +2010,102 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
                 }
             }
         }
-        Msg.ClearHistory => {
-            s.library.clear_history()
-            save_library(s.library.clone())
-            s.notice = "Watch history cleared."
-        }
+        Msg.ClearHistory => { s.confirm = "history" }
+        Msg.ClearSaved => { s.confirm = "saved" }
+        Msg.ResetSettings => { s.confirm = "reset" }
         Msg.PlaySource(i) => {
             if i >= s.sources.len() { return }
             let .Some(t) = s.selected.clone() else { return }
             let (video, label) = if s.selected_episode is .Some(e) { (e.id.clone(), e.tag()) } else { (t.id.clone(), "") }
             let pos = s.library.resume_position(t.id.clone(), video.clone())
             s.play_busy = true
-            s.notice = "Preparing playback..."
-            s.plays_out.push(PlayReq { source: s.sources[i].clone(), title: t, video, label, position: pos })
+            clear_notice(mut s)
+            s.plays_out.push(PlayReq { source: s.sources[i].clone(), title: t, video, label, position: pos, download: false, player: s.settings.player.clone(), volume: s.settings.volume })
+            s.pending += 1
+        }
+        Msg.DownloadSource(i) => {
+            if i >= s.sources.len() { return }
+            let .Some(t) = s.selected.clone() else { return }
+            let src = s.sources[i].clone()
+            if !src.is_torrent() {
+                notify(mut s, "Only torrent sources can be downloaded.", true)
+                return
+            }
+            s.download_busy = true
+            clear_notice(mut s)
+            s.plays_out.push(PlayReq { source: src, title: t, video: "", label: "", position: 0.0, download: true, player: s.settings.player.clone(), volume: s.settings.volume })
             s.pending += 1
         }
     }
 }
 
 fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    if s.pending > 0 { s.pending -= 1 }
     match move ev {
         Event.Home { items } => {
+            if s.pending > 0 { s.pending -= 1 }
             s.home = items
             s.home_loading = false
+            for t in s.home { s.library.enrich(t.clone()) }
+            save_library(s.library.clone())
             ensure_posters(mut s, s.home.clone())
+            refresh_recommendations(mut s)
+            queue_recommend(mut s)
             true
         }
         Event.Search { items, gen } => {
+            if s.pending > 0 { s.pending -= 1 }
             if gen != s.search_gen { return false }
             s.results = items
             s.search_loading = false
             ensure_posters(mut s, s.results.clone())
             true
         }
+        Event.Person { items, gen } => {
+            if s.pending > 0 { s.pending -= 1 }
+            if gen != s.search_gen { return false }
+            s.results = items
+            s.search_loading = false
+            ensure_posters(mut s, s.results.clone())
+            true
+        }
+        Event.Downloads { items, ok, message } => {
+            if s.pending > 0 { s.pending -= 1 }
+            s.downloads_loading = false
+            if ok {
+                s.downloads = items
+                s.downloads_error = ""
+            } else {
+                s.downloads = items
+                s.downloads_error = message.clone()
+            }
+            if !message.is_empty() { notify(mut s, message, !ok) }
+            true
+        }
         Event.Detail { detail, gen, title_id } => {
+            if s.pending > 0 { s.pending -= 1 }
             if gen == s.detail_gen && s.selected is .Some(t) && t.id == title_id {
                 s.detail = detail
                 s.detail_loading = false
                 if s.detail is .Some(d) {
-                    if t.kind is .Series {
-                        let seasons = d.seasons()
-                        if !seasons.is_empty() { s.season = seasons[0] }
+                    let fresh = d.title.clone()
+                    let seasons = d.seasons()
+                    if s.selected is .Some(cur) {
+                        let kind = cur.kind
+                        s.selected = .Some(merge_title(cur.clone(), fresh.clone()))
+                        if kind is .Series && !seasons.is_empty() { s.season = seasons[0] }
                     }
+                    s.library.enrich(fresh)
+                    save_library(s.library.clone())
+                    refresh_recommendations(mut s)
+                    queue_recommend(mut s)
                 } else if t.kind is .Series {
-                    s.notice = "Could not load episodes."
+                    notify(mut s, "Could not load episodes.", true)
                 }
                 true
             } else { false }
         }
         Event.Sources { items, gen, title_id, video } => {
+            if s.pending > 0 { s.pending -= 1 }
             let matches_video = if video.is_empty() {
                 s.selected_episode is .None
             } else if s.selected_episode is .Some(e) { e.id == video } else { false }
@@ -1516,11 +2115,36 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
                 wants.rank(mut distinct)
                 s.sources = distinct
                 s.sources_loading = false
-                s.notice = ""
+                clear_notice(mut s)
+                if s.auto_advance {
+                    s.auto_advance = false
+                    if !s.sources.is_empty() {
+                        if s.selected is .Some(t0) {
+                            let t = t0.clone()
+                            let (video2, label2) = if s.selected_episode is .Some(e) { (e.id.clone(), e.tag()) } else { (t.id.clone(), "") }
+                            let pos2 = s.library.resume_position(t.id.clone(), video2.clone())
+                            s.play_busy = true
+                            s.plays_out.push(PlayReq { source: s.sources[0].clone(), title: t, video: video2, label: label2, position: pos2, download: false, player: s.settings.player.clone(), volume: s.settings.volume })
+                            s.pending += 1
+                        }
+                    }
+                }
                 true
             } else { false }
         }
+        Event.Recommend { items, enriched, gen } => {
+            if s.pending > 0 { s.pending -= 1 }
+            if gen != s.rec_gen { return false }
+            s.rec_loading = false
+            for t in enriched { s.library.enrich(t.clone()) }
+            save_library(s.library.clone())
+            s.rec_pool = merge_titles(s.rec_pool, items)
+            s.rec_key = rec_seed_key(s.library.taste_titles())
+            refresh_recommendations(mut s)
+            true
+        }
         Event.Poster { item } => {
+            if s.pending > 0 { s.pending -= 1 }
             let found = s.posters.find_index { p => p.key == item.key }
             if found is .Some(ix) {
                 let id = s.posters[ix].id
@@ -1532,17 +2156,49 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
         }
         Event.PlaybackNotice { text } => {
             s.notice = text
+            s.notice_error = false
+            s.notice_until_ms = 0u64
             true
         }
         Event.PlaybackDone { title, video, label, position, ok, message } => {
+            if s.pending > 0 { s.pending -= 1 }
             s.play_busy = false
             if ok {
                 let now = std.time.wall_ns() / 1_000_000_000
-                s.library.note(title.clone(), hematograph.core.Watch { video, label, position, at: now })
+                s.library.note(title.clone(), hematograph.core.Watch { video: video.clone(), label, position, at: now })
                 save_library(s.library.clone())
                 ensure_poster(mut s, title.clone())
+                refresh_recommendations(mut s)
+                queue_recommend(mut s)
+                notify(mut s, if message.is_empty() { "Playback finished." } else { message }, false)
+                if s.settings.autoplay_next && title.kind is .Series && !video.is_empty() {
+                    if s.detail is .Some(d) {
+                        if d.next_episode(video.clone(), "9999-99-99") is .Some(nx) {
+                            if s.selected is .Some(cur) && cur.id == title.id {
+                                let e = d.episodes[nx].clone()
+                                s.selected_episode = .Some(e.clone())
+                                s.season = e.season
+                                s.sources = []
+                                s.sources_loading = true
+                                s.auto_advance = true
+                                s.sources_gen += 1
+                                s.jobs_out.push(Job.Sources { title: cur.clone(), video: e.id.clone(), gen: s.sources_gen })
+                                s.pending += 1
+                                notify(mut s, "Next episode: ${e.tag()} · ${e.name}", false)
+                            }
+                        }
+                    }
+                }
+            } else {
+                notify(mut s, message, true)
             }
-            s.notice = message
+            true
+        }
+        Event.DownloadDone { name, ok, message } => {
+            if s.pending > 0 { s.pending -= 1 }
+            s.download_busy = false
+            let text = if message.is_empty() { if ok { "Download started: ${name}" } else { "Download failed: ${name}" } } else { message }
+            notify(mut s, text, !ok)
             true
         }
     }
@@ -1569,6 +2225,8 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     }
     if !state.home.is_empty() { ensure_posters(mut state, state.home.clone()) }
     ensure_library_posters(mut state)
+    refresh_recommendations(mut state)
+    queue_recommend(mut state)
 
     let jobs_ch = std.sync.Channel.unbounded<Job>()
     let jobs_tx = std.sync.Channel.sink(jobs_ch)
@@ -1594,11 +2252,12 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     let cache_root = "${home_root}/.cache/hematograph"
     let poster_dir = "${cache_root}/posters"
     let home_cache_file = "${cache_root}/home.json"
+    let engine_home = "${std.sys.Env.var("HOME") ?? ""}/.local/share/hematograph/engine"
     let _ = std.sys.Fs.make_dir_all(poster_dir.clone()) catch { _ => {} }
-    let t_jobs = match std.sys.Thread.spawn((jobs_ch, events_tx.share(), home_cache_file), std.sys.Thread.Options { name: .Some("hematograph-meta") }, metadata_worker) {
+    let t_jobs = match std.sys.Thread.spawn((jobs_ch, events_tx.share(), home_cache_file, engine_home.clone()), std.sys.Thread.Options { name: .Some("hematograph-meta") }, metadata_worker) {
         .Ok(t) => t
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
-            let (c, s2, _h) = arg
+            let (c, s2, _h, _e) = arg
             std.sync.Channel.release(move c)
             std.sync.Sink.release(move s2)
             std.sync.Sink.release(move jobs_tx)
@@ -1798,8 +2457,7 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
             return 1u8
         }
     }
-    let engine_home = "${std.sys.Env.var("HOME") ?? ""}/.local/share/hematograph/engine"
-    let t_play = match std.sys.Thread.spawn((plays_ch, events_tx.share(), engine_home), std.sys.Thread.Options { name: .Some("hematograph-play") }, playback_worker) {
+    let t_play = match std.sys.Thread.spawn((plays_ch, events_tx.share(), engine_home.clone()), std.sys.Thread.Options { name: .Some("hematograph-play") }, playback_worker) {
         .Ok(t) => t
         .Err(std.sys.Thread.SpawnError { arg, .. }) => {
             let (c, s2, _h) = arg
@@ -1836,13 +2494,16 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     while r.next(mut state,
         { _s, mut sh =>
             sh.window_with(Win.Main, "Hematograph", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1180.0, h: 760.0 }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: effective_theme(_s) })
-            if _s.pending > 0u64 { sh.every("pump", std.time.millis(16), Msg.Pump) }
+            if _s.pending > 0u64 || _s.play_busy || _s.download_busy { sh.every("pump", std.time.millis(16), Msg.Pump) }
+            if _s.section == "DOWNLOADS" { sh.every("downloads_poll", std.time.millis(2000), Msg.RefreshDownloads) }
+            if !_s.notice.is_empty() { sh.every("notice", std.time.millis(250), Msg.TickNotice) }
             if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(1200), Msg.ThemeTick) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
     ) {
         let changed = false
+        state.window_handle = r.window_handle(Win.Main)
 
         if !state.jobs_out.is_empty() {
             let jobs = state.jobs_out

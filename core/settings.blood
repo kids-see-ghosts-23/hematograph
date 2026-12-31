@@ -32,6 +32,8 @@ pub struct Settings {
     pub subtitles: str = "eng"
     /// Three-letter spoken language to prefer.
     pub speech: str = "eng"
+    /// External player command: mpv, vlc, celluloid or haruna.
+    pub player: str = "mpv"
     pub autoplay_next: bool = true
     /// 0..1.
     pub volume: f64 = 0.8
@@ -45,6 +47,59 @@ pub struct Settings {
     pub skip_intros: bool = true
     /// How many seconds before the end the credits skip appears, when nothing more exact is known.
     pub credits_hint_secs: u32 = 0
+    /// Show in-app toast notices for completed actions.
+    pub notifications: bool = true
+    /// Collapse the navigation sidebar.
+    pub sidebar_hidden: bool = false
+}
+
+/// Languages offered for the spoken-language preference.
+pub fn language_codes() -> Vec<str> {
+    ["eng", "fre", "ger", "spa", "ita", "por", "rus", "jpn", "kor", "chi", "hin", "ara", "tur", "pol", "dut", "swe"]
+}
+
+pub fn language_words(code: str) -> str {
+    match code {
+        "eng" => "English", "fre" => "French", "ger" => "German", "spa" => "Spanish"
+        "ita" => "Italian", "por" => "Portuguese", "rus" => "Russian", "jpn" => "Japanese"
+        "kor" => "Korean", "chi" => "Chinese", "hin" => "Hindi", "ara" => "Arabic"
+        "tur" => "Turkish", "pol" => "Polish", "dut" => "Dutch", "swe" => "Swedish"
+        _ => "English"
+    }
+}
+
+pub fn next_language(code: str) -> str {
+    let all = language_codes()
+    for i in 0..all.len() {
+        if all[i] == code {
+            return all[(i + 1u64) % all.len()].clone()
+        }
+    }
+    "eng"
+}
+
+/// Subtitle choice cycles through off (empty) and the offered languages.
+pub fn next_subtitle(code: str) -> str {
+    if code.is_empty() { return "eng" }
+    let next = next_language(code.clone())
+    if next == "eng" { "" } else { next }
+}
+
+/// External players offered in Settings.
+pub fn player_names() -> Vec<str> { ["mpv", "vlc", "celluloid", "haruna"] }
+
+pub fn player_words(name: str) -> str {
+    match name { "mpv" => "mpv", "vlc" => "VLC", "celluloid" => "Celluloid", "haruna" => "Haruna", _ => "mpv" }
+}
+
+pub fn next_player(name: str) -> str {
+    let all = player_names()
+    for i in 0..all.len() {
+        if all[i] == name {
+            return all[(i + 1u64) % all.len()].clone()
+        }
+    }
+    "mpv"
 }
 
 pub fn Addon.defaults() -> Vec<Addon> {

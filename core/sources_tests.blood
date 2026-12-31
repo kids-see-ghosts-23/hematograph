@@ -23,3 +23,13 @@ test "duplicate sources keep the highest seed report" {
     assert unique.len() == 1
     assert unique[0].seeders == .Some(90u32)
 }
+
+test "spoken language preference outranks another language at equal quality" {
+    let wants = Wants { quality: .FullHD, speech: "fre", order: ["Torrentio"] }
+    let list: Vec<Source> = [
+        Source { name: "English 1080p", seeders: .Some(90u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264.ENG") }
+        Source { name: "French 1080p", seeders: .Some(12u32), facts: SourceFacts.parse("Film.2020.1080p.WEB-DL.x264.FRENCH") }
+    ]
+    wants.rank(mut list)
+    assert list[0].name == "French 1080p"
+}

@@ -1,0 +1,25 @@
+/// Recommendation rules: genre overlap with watched titles, excluding titles already watched.
+namespace hematograph.core
+
+test "recommendations share genres and skip watched titles" {
+    let seeds: Vec<Title> = [
+        Title { id: "tt1", name: "Watched", genres: ["Drama", "Sci-Fi"] }
+    ]
+    let pool: Vec<Title> = [
+        Title { id: "tt1", name: "Watched", genres: ["Drama"] }
+        Title { id: "tt2", name: "Match", genres: ["Drama"], rating: 82 }
+        Title { id: "tt3", name: "No Match", genres: ["Comedy"], rating: 90 }
+    ]
+    let got = recommend_titles(seeds, pool, 5u64)
+    assert got.len() == 1 && got[0].id == "tt2"
+}
+
+test "removing from continue watching clears progress but keeps saved entry" {
+    let l = Library {}
+    l.note(Title { id: "tt1", name: "Film" }, Watch { video: "tt1", position: 120.0, at: 1 })
+    l.toggle_saved(Title { id: "tt1", name: "Film" }, 1)
+    assert l.continue_watching().len() == 1
+    l.remove_from_continue("tt1")
+    assert l.continue_watching().len() == 0
+    assert l.is_saved("tt1")
+}

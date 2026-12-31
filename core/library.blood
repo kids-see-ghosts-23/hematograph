@@ -156,6 +156,76 @@ priv fn Library.sweep(mut l: Library) {
     l.entries.retain { e => e.saved || !e.watches.is_empty() }
 }
 
+/// Remove a title from Continue Watching and clear its saved progress.
+pub fn Library.remove_from_continue(mut l: Library, id: str) {
+    let .Some(i) = l.entry(id) else { return }
+    l.entries[i].watches = []
+    l.sweep()
+}
+
+/// Merge fresher metadata (genres, rating, poster, year) into an existing library entry.
+pub fn Library.enrich(mut l: Library, title: Title) {
+    let .Some(i) = l.entry(title.id.clone()) else { return }
+    let old = l.entries[i].title.clone()
+    l.entries[i].title = Title {
+        name: if title.name.is_empty() { old.name } else { title.name }
+        year: if title.year.is_empty() { old.year } else { title.year }
+        poster: if title.poster.is_empty() { old.poster } else { title.poster }
+        rating: if title.rating == 0 { old.rating } else { title.rating }
+        genres: if title.genres.is_empty() { old.genres } else { title.genres }
+        ..old
+    }
+}
+
+/// Titles with any watch history, most recently watched first, for recommendation seeds.
+pub fn Library.taste_titles(l: Library) -> Vec<Title> {
+    let out: Vec<Going> = []
+    for e in l.entries {
+        let .Some(w) = e.latest() else { continue }
+        out.push(Going { title: e.title.clone(), watch: w })
+    }
+    out.sort_by { a, b => b.watch.at.cmp(a.watch.at) }
+    [g.title.clone() for g in out]
+}
+
+/// Drop all saved titles while keeping watch history.
+pub fn Library.clear_saved(mut l: Library) {
+    for e in mut l.entries {
+        e.saved = false
+        e.saved_at = 0
+    }
+    l.sweep()
+}
+
+pub struct Pick {
+    pub title: Title
+    pub score: i64
+}
+
+/// Rank unseen catalogue titles by genre overlap with watched/continue-watching seeds.
+pub fn recommend_titles(seeds: Vec<Title>, pool: Vec<Title>, limit: u64) -> Vec<Title> {
+    let picked: Vec<Pick> = []
+    for cand in pool {
+        let already = seeds.find_index { s => s.id == cand.id }
+        if already is .Some(_) { continue }
+        let score: i64 = 0
+        for g in cand.genres {
+            for s in seeds {
+                if s.genres.contains(g) { score += 10 }
+            }
+        }
+        if score > 0 {
+            let bonus = (cand.rating / 10).to_i64()
+            picked.push(Pick { title: cand.clone(), score: score + bonus })
+        }
+    }
+    picked.sort_by { a, b => b.score.cmp(a.score) }
+    let out: Vec<Title> = []
+    let end = std.num.min(picked.len(), limit)
+    for i in 0..end { out.push(picked[i].title.clone()) }
+    out
+}
+
 pub fn Library.watch(l: Library, id: str, video: str) -> Option<Watch> {
     let .Some(i) = l.entry(id) else { return .None }
     for w in l.entries[i].watches { if w.video == video { return .Some(w.clone()) } }

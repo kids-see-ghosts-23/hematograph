@@ -46,16 +46,29 @@ pub fn Engine.is_up(e: Engine) -> bool needs { Sockets, std.sys.Net } { (try e.a
 
 /// Begins to fetch a torrent for watching, or goes on with one that was paused, and waits up to wait_ms until it is known what is in it.
 pub fn Engine.add(e: Engine, source: hematograph.core.Source, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
+    e.add_mode(source, wait_ms, true)?
+}
+
+/// Adds a torrent for a background download into the engine's download folder.
+pub fn Engine.download(e: Engine, source: hematograph.core.Source, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
+    e.add_mode(source, wait_ms, false)?
+}
+
+priv fn Engine.add_mode(e: Engine, source: hematograph.core.Source, wait_ms: u64, stream_mode: bool) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
     let magnet = "magnet:?xt=urn:btih:${source.hash}"
     for t in source.trackers { magnet.push("&tr=${query(t)}") }
-    let t = e.add_link(magnet, wait_ms)?
+    let t = e.add_link_mode(magnet, wait_ms, stream_mode)?
     if t.state == "paused" { e.resume(t.info_hash)? }
     t
 }
 
 /// The same for a magnet link, or for the whole path of a torrent file.
 pub fn Engine.add_link(e: Engine, link: str, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
-    decoded(e.ask("POST", "/api/v1/torrents", std.json.encode(NewTorrent { source: link.clone(), stream_mode: true, wait_ms }))?)?
+    e.add_link_mode(link, wait_ms, true)
+}
+
+priv fn Engine.add_link_mode(e: Engine, link: str, wait_ms: u64, stream_mode: bool) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
+    decoded(e.ask("POST", "/api/v1/torrents", std.json.encode(NewTorrent { source: link.clone(), stream_mode, wait_ms }))?)?
 }
 
 /// The kinds of film that the relay knows how to hand on.

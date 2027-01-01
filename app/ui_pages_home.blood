@@ -1,0 +1,172 @@
+namespace hematograph
+
+// Home, Search and Library pages for the warm-cinema UI.
+
+fn ui_page_home(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    v.col("page-home", ui.Box { gap: 22.0 }) { mut v =>
+        if s.home.is_empty() && s.home_loading {
+            ui_cmp_ghost_grid(mut v, 2u64, skin, m)
+        } else if s.home.is_empty() {
+            ui_cmp_empty(mut v, skin, "home-empty", "No titles loaded", "Check your connection and try again.")
+            v.row("home-empty-actions", ui.Box { align: .Center, justify: .Center }) { mut v =>
+                v.button_styled("retry", "Retry", skin.primary, Msg.RetryHome)
+            }
+        } else {
+            ui_cmp_hero(mut v, s.home[0].clone(), s, skin, m.compact)
+        }
+        let cont = s.library.continue_watching()
+        if !cont.is_empty() {
+            v.col("cw-sec", ui.Box { gap: 12.0 }) { mut v =>
+                ui_cmp_section_head(mut v, skin, "cw-head", "Continue watching", "${cont.len()} in progress")
+                ui_cmp_continue_list(mut v, cont, s, skin, m)
+            }
+        }
+        if !s.recommended.is_empty() {
+            let recs: Vec<hematograph.core.Title> = []
+            let rend = std.num.min(s.recommended.len(), m.cols * 2u64)
+            for i in 0..rend { recs.push(s.recommended[i].clone()) }
+            let tastes = s.library.taste_titles()
+            let rec_note = if tastes.is_empty() { "From your watch history" } else { "Because you watched ${tastes[0].name}" }
+            v.col("rec-sec", ui.Box { gap: 12.0 }) { mut v =>
+                ui_cmp_section_head(mut v, skin, "rec-head", "Recommended for you", rec_note)
+                ui_cmp_title_grid(mut v, recs, s, skin, m)
+            }
+        } else if s.rec_loading {
+            v.col("rec-sec", ui.Box { gap: 12.0 }) { mut v =>
+                ui_cmp_section_head(mut v, skin, "rec-head", "Recommended for you", "Finding matches…")
+                ui_cmp_ghost_grid(mut v, 1u64, skin, m)
+            }
+        }
+        if !s.home.is_empty() {
+            let trending: Vec<hematograph.core.Title> = []
+            let end = std.num.min(s.home.len(), 24u64)
+            for i in 0..end { trending.push(s.home[i].clone()) }
+            let note = if s.home.len() > 24u64 { "Top 24 of ${s.home.len()}" } else { "${s.home.len()} titles" }
+            v.col("trending-sec", ui.Box { gap: 12.0 }) { mut v =>
+                ui_cmp_section_head(mut v, skin, "trending-head", "Trending now", note)
+                ui_cmp_title_grid(mut v, trending, s, skin, m)
+            }
+        }
+    }
+}
+
+fn ui_page_search(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    v.col("page-search", ui.Box { gap: 18.0 }) { mut v =>
+        let q = s.query.trim()
+        let is_person = !s.person.is_empty()
+        let sub = if is_person { "Films and series featuring “${s.person}”." } else if q.is_empty() { "Find a film or series." } else { "Results for “${q}”." }
+        let busy = if s.search_loading { "Searching…" } else { "" }
+        ui_cmp_page_head(mut v, skin, "head", if is_person { "People" } else { "Catalog" }, if is_person { "Person" } else { "Search" }, sub, busy)
+        if is_person {
+            v.row("person-bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.text("note", "Titles featuring this person.", skin.meta)
+                v.space()
+                v.button_styled("person-clear", "Back to search", skin.chip, Msg.ClearSearch)
+            }
+        }
+        if q.is_empty() && !is_person && !s.search_loading {
+            if !s.settings.recent_searches.is_empty() {
+                v.col("recent-sec", ui.Box { gap: 10.0 }) { mut v =>
+                    v.row("recent-head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        v.text("title", "Recent searches", skin.section)
+                        v.space()
+                        v.button_styled("clear-all", "Clear all", skin.ghost_btn, Msg.ClearRecentSearches)
+                    }
+                    for i in 0..s.settings.recent_searches.len() {
+                        let term = s.settings.recent_searches[i].clone()
+                        v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.button_styled("term", term.clone(), skin.chip, Msg.Search(term.clone()))
+                            v.button_styled("remove", "Remove", skin.ghost_btn, Msg.RemoveRecentSearch(term.clone()))
+                        }
+                    }
+                }
+            }
+            ui_cmp_empty(mut v, skin, "search-idle", "Search for a title", "Type a name above and press Enter, or pick a recent search.")
+        } else if s.results.is_empty() {
+            if s.search_loading {
+                ui_cmp_ghost_grid(mut v, 2u64, skin, m)
+            } else if is_person {
+                ui_cmp_empty(mut v, skin, "person-empty", "No titles featuring this person", "Try searching for a title instead.")
+            } else {
+                ui_cmp_empty(mut v, skin, "search-empty", "No titles found", "Try a shorter name or a different spelling.")
+            }
+        } else {
+            let movies_n = 0u64
+            let series_n = 0u64
+            for t in s.results {
+                if t.kind is .Movie { movies_n += 1 } else if t.kind is .Series { series_n += 1 }
+            }
+            let shown: Vec<hematograph.core.Title> = []
+            for t in s.results {
+                let keep = if s.filter == 1u8 { t.kind is .Movie } else if s.filter == 2u8 { t.kind is .Series } else { true }
+                if keep && shown.len() < 36u64 { shown.push(t.clone()) }
+            }
+            if is_person {
+                let person_note = if s.search_loading { "Searching…" } else { "${shown.len()} titles" }
+                ui_cmp_section_head(mut v, skin, "person-head", "Titles with ${s.person}", person_note)
+            }
+            v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("f-all", "All  ${s.results.len()}", if s.filter == 0u8 { skin.chip_on } else { skin.chip }, Msg.Filter(0u8))
+                v.button_styled("f-movie", "Films  ${movies_n}", if s.filter == 1u8 { skin.chip_on } else { skin.chip }, Msg.Filter(1u8))
+                v.button_styled("f-series", "Series  ${series_n}", if s.filter == 2u8 { skin.chip_on } else { skin.chip }, Msg.Filter(2u8))
+            }
+            if s.search_loading {
+                ui_cmp_section_head(mut v, skin, "searching-head", "Results", "Searching…")
+            } else {
+                ui_cmp_section_head(mut v, skin, "results-head", "Results", "${shown.len()} titles")
+            }
+            if shown.is_empty() {
+                ui_cmp_empty(mut v, skin, "filter-empty", "No titles in this filter", "Pick another filter to see more results.")
+            } else {
+                ui_cmp_title_grid(mut v, shown, s, skin, m)
+            }
+        }
+    }
+}
+
+fn ui_page_library(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    v.col("page-library", ui.Box { gap: 22.0 }) { mut v =>
+        ui_cmp_page_head(mut v, skin, "head", "Your collection", "Library", "Saved titles, progress and history.", "")
+        let cont = s.library.continue_watching()
+        if !cont.is_empty() {
+            v.col("cw-sec", ui.Box { gap: 12.0 }) { mut v =>
+                ui_cmp_section_head(mut v, skin, "cw-head", "Continue watching", "${cont.len()} titles")
+                ui_cmp_continue_list(mut v, cont, s, skin, m)
+            }
+        }
+        let saved = s.library.saved_titles()
+        v.col("saved-sec", ui.Box { gap: 12.0 }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "saved-head", "Saved titles", "${saved.len()} titles")
+            if saved.is_empty() {
+                ui_cmp_empty(mut v, skin, "saved-empty", "Nothing saved yet", "Open a title and press Save to keep it here.")
+            } else {
+                v.row("saved-actions", ui.Box { align: .Center, justify: .End }) { mut v =>
+                    v.button_styled("saved-clear", "Clear saved", skin.danger_btn, Msg.AskConfirm("saved"))
+                }
+                ui_cmp_title_grid(mut v, saved, s, skin, m)
+            }
+        }
+        let hist = s.library.history()
+        v.col("hist-sec", ui.Box { gap: 10.0 }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "hist-head", "History", "${hist.len()} entries")
+            if hist.is_empty() {
+                ui_cmp_empty(mut v, skin, "hist-empty", "No watch history yet", "Titles you play will appear here.")
+            } else {
+                v.row("hist-actions", ui.Box { align: .Center, justify: .End }) { mut v =>
+                    v.button_styled("hist-clear", "Clear history", skin.danger_btn, Msg.AskConfirm("history"))
+                }
+                let end = std.num.min(hist.len(), 24u64)
+                for i in 0..end {
+                    let stamp = if hist[i].watch.label.is_empty() { "Watched" } else { hist[i].watch.label.clone() }
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: skin.group_row }) { mut v =>
+                        v.on_click(Msg.Open(hist[i].title.id.clone()))
+                        v.text_box("name", hist[i].title.name, .Fill, .Hug, skin.name)
+                        v.text("label", stamp, skin.meta)
+                        v.button_styled("forget", "Remove", skin.chip, Msg.RemoveWatch { id: hist[i].title.id.clone(), video: hist[i].watch.video.clone() })
+                        v.text("arrow", ">", skin.accent_text)
+                    }
+                }
+            }
+        }
+    }
+}

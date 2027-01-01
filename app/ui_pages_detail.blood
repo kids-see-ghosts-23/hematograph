@@ -1,0 +1,229 @@
+namespace hematograph
+
+// Detail, series episodes and playable prints page.
+
+fn ui_detail_resume_words(at: f64) -> str {
+    let total = at.to_i64()
+    let mins = total / 60
+    let secs = total % 60
+    let sec_word = if secs < 10 { "0${secs}" } else { "${secs}" }
+    "Resume from ${mins}:${sec_word}"
+}
+
+fn ui_page_detail(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    let .Some(t) = s.selected.clone() else {
+        ui_cmp_empty(mut v, skin, "detail-none", "Nothing selected", "Choose a title from Home or Search, or press Back to return.")
+        return
+    }
+    let sc = ui_cmp_scale_of(s)
+    let series = t.kind is .Series
+    let ready = if series { s.selected_episode is .Some(_) } else { true }
+    let resume_video = if s.selected_episode is .Some(e) { e.id.clone() } else { t.id.clone() }
+    let resume_at = s.library.resume_position(t.id.clone(), resume_video)
+    let saved = s.library.is_saved(t.id.clone())
+    let poster_w = if m.compact { 124.0 * sc } else { 150.0 * sc }
+    let poster_h = poster_w * 1.5
+    let hero_gap = if m.compact { 16.0 * sc } else { 22.0 * sc }
+    let page_gap = if m.compact { 16.0 * sc } else { 20.0 * sc }
+
+    v.col("page-detail", ui.Box { w: .Fill, gap: page_gap }) { mut v =>
+        v.col("hero", ui.Box { w: .Fill, gap: 14.0 * sc, style: skin.hero_plain }) { mut v =>
+            v.row("hero-row", ui.Box { w: .Fill, gap: hero_gap, align: .Start }) { mut v =>
+                if ui_poster(s, t.id.clone()) is .Some(img) {
+                    ui_cmp_poster_frame(mut v, "poster", poster_w, poster_h, img, skin)
+                } else {
+                    v.col("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                        v.text("glyph", if series { "S" } else { "F" }, skin.title_big)
+                    }
+                }
+                v.col("info", ui.Box { w: .Fill, gap: 8.0 * sc }) { mut v =>
+                    v.row("kind-row", ui.Box { gap: 8.0 * sc, align: .Center }) { mut v =>
+                        v.text("kind", if series { "Series" } else { "Film" }, skin.eyebrow)
+                        if t.rating > 0u32 { v.text("rating", "★ ${t.rating_words()}", skin.badge) }
+                    }
+                    v.text_box("title", t.name.clone(), .Fill, .Hug, skin.title_page)
+                    let meta_parts: Vec<str> = []
+                    let byline = t.byline()
+                    if !byline.is_empty() { meta_parts.push(byline) }
+                    if s.detail is .Some(d) {
+                        if !d.runtime.is_empty() { meta_parts.push(d.runtime.clone()) }
+                    }
+                    if !meta_parts.is_empty() {
+                        v.text_box("meta", std.text.join(meta_parts, "  ·  "), .Fill, .Hug, skin.meta)
+                    }
+                    if s.detail is .Some(d) {
+                        if !d.synopsis.is_empty() {
+                            v.text_box("synopsis", d.synopsis.clone(), .Fill, .Hug, skin.sub)
+                        }
+                    } else if s.detail_loading {
+                        v.col("syn-ghost", ui.Box { w: .Fill, gap: 6.0 * sc }) { mut v =>
+                            v.rect("l1", ui.Box { w: .Fill, h: .Fixed { pt: 11.0 * sc }, style: skin.ghost_line })
+                            v.rect("l2", ui.Box { w: .Fill, h: .Fixed { pt: 11.0 * sc }, style: skin.ghost_line })
+                            v.rect("l3", ui.Box { w: .Fixed { pt: 180.0 * sc }, h: .Fixed { pt: 11.0 * sc }, style: skin.ghost_line })
+                        }
+                    } else if !series {
+                        v.text_box("no-synopsis", "No synopsis available.", .Fill, .Hug, skin.faint_text)
+                    }
+                    v.row("actions", ui.Box { gap: 10.0 * sc, align: .Center }) { mut v =>
+                        if ready && !s.sources.is_empty() {
+                            v.button_styled("play-best", if s.play_busy { "Opening…" } else { "Play best" }, skin.primary, Msg.PlaySource(0u64))
+                        }
+                        v.button_styled("save", if saved { "Saved" } else { "Save" }, if saved { skin.chip_on } else { skin.chip }, Msg.Save)
+                        if resume_at >= 60.0 {
+                            v.text("resume", ui_detail_resume_words(resume_at), skin.meta)
+                        }
+                    }
+                }
+            }
+            if s.detail is .Some(d) {
+                let directors: Vec<str> = []
+                let dend = std.num.min(d.directors.len(), 6u64)
+                for i in 0..dend { directors.push(d.directors[i].clone()) }
+                if !directors.is_empty() {
+                    ui_cmp_person_chips(mut v, skin, "directors", "Directors", directors)
+                }
+                let cast: Vec<str> = []
+                let cend = std.num.min(d.cast.len(), 8u64)
+                for i in 0..cend { cast.push(d.cast[i].clone()) }
+                if !cast.is_empty() {
+                    ui_cmp_person_chips(mut v, skin, "cast", "Cast", cast)
+                }
+            }
+        }
+
+        if series {
+            if s.detail is .Some(d) {
+                let seasons = d.seasons()
+                let rows = d.season_rows(s.season)
+                v.col("episodes-block", ui.Box { w: .Fill, gap: 10.0 * sc }) { mut v =>
+                    v.text("seasons-label", "Seasons", skin.eyebrow)
+                    if !seasons.is_empty() {
+                        let per = if m.compact { 4u64 } else { 6u64 }
+                        let season_rows = (seasons.len() + per - 1u64) / per
+                        for r in 0..season_rows {
+                            v.row_ix(r, ui.Box { gap: 8.0 * sc, align: .Center }) { mut v =>
+                                for c in 0..per {
+                                    let ix = r * per + c
+                                    if ix < seasons.len() {
+                                        let n = seasons[ix]
+                                        let label = if n == 0u32 { "Specials" } else { "Season ${n}" }
+                                        v.button_styled("s${n}", label, if n == s.season { skin.chip_on } else { skin.chip }, Msg.Season(n))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    v.col("episodes", ui.Box { w: .Fill, gap: 6.0 * sc, style: skin.group }) { mut v =>
+                        if rows.is_empty() {
+                            v.text("eps-empty", "No episodes in this season.", skin.sub)
+                        } else {
+                            for ri in 0..rows.len() {
+                                let ix = rows[ri]
+                                let e = d.episodes[ix].clone()
+                                let on = if s.selected_episode is .Some(sel) { sel.id == e.id } else { false }
+                                v.row_ix(ri, ui.Box { w: .Fill, gap: 12.0 * sc, align: .Center, style: if on { skin.ep_on } else { skin.ep } }) { mut v =>
+                                    v.on_click(Msg.OpenEpisode(e.id.clone()))
+                                    v.text("tag", e.tag(), if on { skin.badge } else { skin.badge_muted })
+                                    v.col("copy", ui.Box { w: .Fill, gap: 2.0 * sc }) { mut v =>
+                                        v.text_box("ep-name", if e.name.is_empty() { e.tag() } else { e.name.clone() }, .Fill, .Hug, skin.name)
+                                        if !e.overview.is_empty() {
+                                            v.text_box("ep-overview", e.overview.clone(), .Fill, .Hug, skin.meta)
+                                        } else if !e.aired.is_empty() {
+                                            v.text_box("ep-aired", e.aired.clone(), .Fill, .Hug, skin.faint_text)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if s.detail_loading {
+                v.col("episodes-loading", ui.Box { w: .Fill, gap: 8.0 * sc, style: skin.group }) { mut v =>
+                    v.text("loading-eps", "Loading episodes…", skin.sub)
+                    for i in 0..3u64 {
+                        v.rect("ep-ghost-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 * sc }, style: skin.ghost_line })
+                    }
+                }
+            } else {
+                v.col("episodes-failed", ui.Box { w: .Fill, gap: 10.0 * sc, style: skin.group, align: .Center }) { mut v =>
+                    v.text("failed-title", "Could not load episodes.", skin.section)
+                    v.text_box("failed-hint", "Check your connection or try again.", .Fill, .Hug, skin.sub_center)
+                    v.button_styled("retry-detail", "Retry", skin.button, Msg.Open(t.id.clone()))
+                }
+            }
+        }
+
+        if series && !ready {
+            v.col("pick-hint", ui.Box { w: .Fill, style: skin.group, gap: 6.0 * sc, align: .Center }) { mut v =>
+                v.text("pick-title", "Select an episode", skin.section)
+                v.text_box("pick-sub", "Choose an episode above to find playable prints.", .Fill, .Hug, skin.sub_center)
+            }
+        } else {
+            let qword = s.settings.quality.words()
+            let quality = if qword.is_empty() { "Any quality" } else { qword }
+            let language = hematograph.core.language_words(s.settings.speech.clone())
+            let count_note = if s.sources_loading && s.sources.is_empty() {
+                "Finding sources…"
+            } else {
+                let n = s.sources.len()
+                if n == 0u64 { "No sources" } else if n == 1u64 { "1 source" } else { "${n} sources" }
+            }
+            let note = "${count_note}  ·  ${quality}  ·  ${language}"
+            ui_cmp_section_head(mut v, skin, "sources-head", "Sources", note)
+            if s.play_busy || s.download_busy {
+                v.text("src-busy", if s.play_busy { "Opening player…" } else { "Starting download…" }, skin.accent_text)
+            }
+            v.col("src-body", ui.Box { w: .Fill, gap: 8.0 * sc }) { mut v =>
+                if s.sources_loading && s.sources.is_empty() {
+                    for i in 0..3u64 {
+                        v.rect("src-ghost-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 66.0 * sc }, style: skin.ghost_row })
+                    }
+                } else if s.sources.is_empty() {
+                    v.col("src-empty", ui.Box { w: .Fill, style: skin.group, gap: 10.0 * sc, align: .Center }) { mut v =>
+                        v.text("empty-title", "No playable prints found", skin.section)
+                        v.text_box("empty-hint", "Try again, or pick another episode or title.", .Fill, .Hug, skin.sub_center)
+                        v.button_styled("retry", "Retry", skin.button, Msg.Open(t.id.clone()))
+                    }
+                } else {
+                    for i in 0..s.sources.len() {
+                        let src = s.sources[i].clone()
+                        let best = i == 0u64
+                        v.row_ix(i, ui.Box { w: .Fill, gap: 14.0 * sc, align: .Start, style: if best { skin.src_best } else { skin.src_row } }) { mut v =>
+                            v.col("kind", ui.Box { w: .Fixed { pt: 108.0 * sc }, gap: 6.0 * sc }) { mut v =>
+                                if best {
+                                    v.text("best", "BEST", skin.badge)
+                                } else {
+                                    v.text("type", if src.is_torrent() { "Torrent" } else { "Direct" }, skin.badge_muted)
+                                }
+                                match src.seeders {
+                                    .Some(n) => {
+                                        if n > 0u32 { v.text_box("seeds", "${n} seeds", .Fill, .Hug, skin.meta) }
+                                        else { v.text_box("seeds", "No seeds", .Fill, .Hug, skin.danger_text) }
+                                    }
+                                    .None => v.text_box("seeds", "Ready to stream", .Fill, .Hug, skin.meta),
+                                }
+                            }
+                            v.col("copy", ui.Box { w: .Fill, gap: 6.0 * sc }) { mut v =>
+                                v.text_box("name", src.name.clone(), .Fill, .Hug, skin.name)
+                                let parts: Vec<str> = []
+                                let summary = src.summary()
+                                if !summary.is_empty() { parts.push(summary) }
+                                if src.bytes > 0u64 { parts.push(hematograph.core.size_words(src.bytes)) }
+                                if !src.from.is_empty() { parts.push(src.from.clone()) }
+                                if !parts.is_empty() {
+                                    v.text_box("meta", std.text.join(parts, "  ·  "), .Fill, .Hug, skin.meta)
+                                }
+                                v.row("actions", ui.Box { gap: 8.0 * sc, align: .Center }) { mut v =>
+                                    v.button_styled("play", "Play", if best { skin.primary } else { skin.button }, Msg.PlaySource(i))
+                                    if src.is_torrent() {
+                                        v.button_styled("download", "Download", skin.button, Msg.DownloadSource(i))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

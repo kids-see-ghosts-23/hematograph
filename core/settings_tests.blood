@@ -42,3 +42,86 @@ test "font size cycles between 11 and 18 points" {
     assert font_scale(13) == 1.0
     assert font_scale(26) < 1.6
 }
+
+test "subtitle size clamps to 24..=72 and cycles by four" {
+    assert subtitle_size_clamped(10) == 24
+    assert subtitle_size_clamped(42) == 42
+    assert subtitle_size_clamped(100) == 72
+    assert next_subtitle_size(24) == 28
+    assert next_subtitle_size(42) == 44
+    assert next_subtitle_size(68) == 72
+    assert next_subtitle_size(72) == 24
+    assert next_subtitle_size(10) == 28
+}
+
+test "subtitle font cycles through the same families as the interface font" {
+    assert next_subtitle_font("Noto Sans") == "Adwaita Sans"
+    assert next_subtitle_font("Adwaita Sans") == "Montserrat"
+    assert next_subtitle_font("JetBrains Mono") == "Noto Sans"
+}
+
+test "recent searches trim, ignore empty, dedupe newest first and cap at six" {
+    let s = Settings {}
+    push_recent_search(mut s, "  dune  ")
+    assert s.recent_searches.len() == 1
+    assert s.recent_searches[0] == "dune"
+    push_recent_search(mut s, "   ")
+    assert s.recent_searches.len() == 1
+    push_recent_search(mut s, "alien")
+    assert s.recent_searches.len() == 2
+    assert s.recent_searches[0] == "alien"
+    assert s.recent_searches[1] == "dune"
+    push_recent_search(mut s, "dune")
+    assert s.recent_searches.len() == 2
+    assert s.recent_searches[0] == "dune"
+    assert s.recent_searches[1] == "alien"
+    push_recent_search(mut s, "a")
+    push_recent_search(mut s, "b")
+    push_recent_search(mut s, "c")
+    push_recent_search(mut s, "d")
+    push_recent_search(mut s, "e")
+    assert s.recent_searches.len() == 6
+    assert s.recent_searches[0] == "e"
+    assert s.recent_searches[5] == "dune"
+    assert !s.recent_searches.contains("alien")
+    clear_recent_searches(mut s)
+    assert s.recent_searches.len() == 0
+}
+
+test "with_recent_removed drops only the named term" {
+    let s = Settings {}
+    push_recent_search(mut s, "dune")
+    push_recent_search(mut s, "alien")
+    s.with_recent_removed("dune")
+    assert s.recent_searches.len() == 1
+    assert s.recent_searches[0] == "alien"
+    s.with_recent_removed("missing")
+    assert s.recent_searches.len() == 1
+}
+
+test "settings JSON round-trips subtitle and recent search fields" {
+    let original = Settings {
+        subtitle_font: "JetBrains Mono"
+        subtitle_size: 66
+        recent_searches: ["dune", "alien"]
+        font: "Montserrat"
+        font_size: 15
+    }
+    let encoded = std.json.encode(original)
+    let decoded = std.json.decode<Settings>(encoded) ?? Settings {}
+    assert decoded == original
+    assert decoded.subtitle_font == "JetBrains Mono"
+    assert decoded.subtitle_size == 66
+    assert decoded.recent_searches.len() == 2
+    assert decoded.recent_searches[0] == "dune"
+}
+
+test "legacy settings JSON without new fields decodes with defaults" {
+    let legacy = "{\"version\":1,\"font\":\"Montserrat\",\"font_size\":15}"
+    let decoded = std.json.decode<Settings>(legacy) ?? Settings {}
+    assert decoded.font == "Montserrat"
+    assert decoded.font_size == 15
+    assert decoded.subtitle_font == "Noto Sans"
+    assert decoded.subtitle_size == 42
+    assert decoded.recent_searches.len() == 0
+}

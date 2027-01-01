@@ -1,0 +1,277 @@
+namespace hematograph
+
+// Shared warm-cinema UI components built on the design tokens in ui_theme.
+
+fn ui_cmp_scale_of(s: State) -> f32 {
+    hematograph.core.font_scale(s.settings.font_size)
+}
+
+fn ui_cmp_scale(m: UiMetrics) -> f32 {
+    let sc = (m.card_w - m.poster_h / 1.5) / 20.0
+    if sc < 0.5 { 1.0 } else { sc }
+}
+
+fn ui_cmp_card_h(m: UiMetrics) -> f32 {
+    m.poster_h + 88.0 * ui_cmp_scale(m)
+}
+
+fn ui_cmp_gap(m: UiMetrics) -> f32 {
+    if m.compact { 12.0 * ui_cmp_scale(m) } else { 16.0 * ui_cmp_scale(m) }
+}
+
+fn ui_cmp_section_head(mut v: ui.View<Msg>, skin: UiSkin, key: str, title: str, note: str) {
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 }, style: skin.bar })
+        v.text("title", title, skin.section)
+        v.space()
+        if !note.is_empty() { v.text("note", note, skin.meta) }
+    }
+}
+
+fn ui_cmp_page_head(mut v: ui.View<Msg>, skin: UiSkin, key: str, eyebrow: str, title: str, sub: str, busy: str) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        if !eyebrow.is_empty() { v.text("eyebrow", eyebrow, skin.eyebrow) }
+        v.row("title-row", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, skin.title_page)
+            if !busy.is_empty() { v.text("busy", busy, skin.accent_text) }
+        }
+        if !sub.is_empty() { v.text_box("sub", sub, .Fill, .Hug, skin.sub) }
+    }
+}
+
+fn ui_cmp_poster_frame(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, skin: UiSkin) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: skin.poster }) { mut v =>
+        v.image("img", ui.Size { w, h }, img)
+    }
+}
+
+fn ui_cmp_card(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, col: u64, skin: UiSkin, m: UiMetrics) {
+    let sc = ui_cmp_scale(m)
+    let card_h = ui_cmp_card_h(m)
+    let inner_w = std.num.max(m.card_w - 20.0 * sc, 40.0)
+    v.col_ix(col, ui.Box { w: .Fixed { pt: m.card_w }, h: .Fixed { pt: card_h }, gap: 8.0 * sc, style: skin.card }) { mut v =>
+        v.on_click(Msg.Open(t.id.clone()))
+        if ui_poster(s, t.id) is .Some(img) {
+            ui_cmp_poster_frame(mut v, "poster-frame", inner_w, m.poster_h, img, skin)
+        } else {
+            v.col("poster-ghost", ui.Box { w: .Fill, h: .Fixed { pt: m.poster_h }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.title_big)
+            }
+        }
+        v.text_box("name", t.name, .Fill, .Fixed { pt: 34.0 * sc }, skin.name)
+        let meta_line = t.byline()
+        let meta_text = if meta_line.is_empty() { if t.kind is .Series { "Series" } else { "Film" } } else { meta_line }
+        v.text_box("meta", meta_text, .Fill, .Fixed { pt: 16.0 * sc }, skin.meta)
+    }
+}
+
+fn ui_cmp_ghost_card(mut v: ui.View<Msg>, col: u64, skin: UiSkin, m: UiMetrics) {
+    let sc = ui_cmp_scale(m)
+    let inner_w = std.num.max(m.card_w - 20.0 * sc, 40.0)
+    v.col_ix(col, ui.Box { w: .Fixed { pt: m.card_w }, h: .Fixed { pt: ui_cmp_card_h(m) }, gap: 8.0 * sc, style: skin.card_plain }) { mut v =>
+        v.rect("poster-ghost", ui.Box { w: .Fill, h: .Fixed { pt: m.poster_h }, style: skin.ghost })
+        v.rect("line-a", ui.Box { w: .Fixed { pt: inner_w * 0.82 }, h: .Fixed { pt: 13.0 * sc }, style: skin.ghost_line })
+        v.rect("line-b", ui.Box { w: .Fixed { pt: inner_w * 0.52 }, h: .Fixed { pt: 11.0 * sc }, style: skin.ghost_line })
+    }
+}
+
+fn ui_cmp_title_grid(mut v: ui.View<Msg>, titles: Vec<hematograph.core.Title>, s: State, skin: UiSkin, m: UiMetrics) {
+    let count = titles.len()
+    if count == 0u64 { return }
+    let rows = (count + m.cols - 1u64) / m.cols
+    let row_h = ui_cmp_card_h(m)
+    let gap = ui_cmp_gap(m)
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..m.cols {
+                let ix = r * m.cols + c
+                if ix < count { ui_cmp_card(mut v, titles[ix], s, c, skin, m) }
+            }
+        }
+    }
+}
+
+fn ui_cmp_ghost_grid(mut v: ui.View<Msg>, rows: u64, skin: UiSkin, m: UiMetrics) {
+    let row_h = ui_cmp_card_h(m)
+    let gap = ui_cmp_gap(m)
+    for r in 0..rows {
+        v.row_ix(1000 + r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..m.cols { ui_cmp_ghost_card(mut v, c, skin, m) }
+        }
+    }
+}
+
+fn ui_cmp_hero(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, skin: UiSkin, compact: bool) {
+    let sc = ui_cmp_scale_of(s)
+    let hero_h = if compact { 240.0 * sc } else { 320.0 * sc }
+    let title_style = if compact { skin.title_big } else { skin.title_hero }
+    let title_h = if compact { 62.0 * sc } else { 80.0 * sc }
+    let poster_w = 160.0 * sc
+    let poster_h = 240.0 * sc
+    v.col("hero", ui.Box { h: .Fixed { pt: hero_h }, style: skin.hero }) { mut v =>
+        v.row("hero-row", ui.Box { h: .Fill, gap: 24.0 * sc, align: .Center, pad: ui.Insets.xy(28.0 * sc, 24.0 * sc) }) { mut v =>
+            v.col("copy", ui.Box { w: .Fill, max_w: 560.0 * sc, gap: 8.0 * sc }) { mut v =>
+                v.row("kicker", ui.Box { align: .Center, gap: 8.0 * sc }) { mut v =>
+                    v.text("label", "Featured", skin.badge)
+                    v.text("kind", if t.kind is .Series { "Series" } else { "Film" }, skin.faint_text)
+                }
+                v.text_box("title", t.name, .Fill, .Fixed { pt: title_h }, title_style)
+                let byline = t.byline()
+                if !byline.is_empty() { v.text_box("byline", byline, .Fill, .Hug, skin.meta) }
+                if t.genres.len() > 0u64 {
+                    let gs: Vec<str> = []
+                    let gend = std.num.min(t.genres.len(), 3u64)
+                    for i in 0..gend { gs.push(t.genres[i].clone()) }
+                    if !gs.is_empty() { v.text_box("genres", std.text.join(gs, "  ·  "), .Fill, .Hug, skin.faint_text) }
+                }
+                if !compact {
+                    if s.detail is .Some(d) {
+                        if d.title.id == t.id && !d.synopsis.is_empty() {
+                            v.text_box("synopsis", d.synopsis, .Fill, .Fixed { pt: 44.0 * sc }, skin.sub)
+                        }
+                    }
+                }
+                v.row("actions", ui.Box { gap: 10.0 * sc, align: .Center }) { mut v =>
+                    v.button_styled("open", "Explore", skin.primary, Msg.Open(t.id.clone()))
+                    if t.rating > 0u32 { v.text("rating", "★ ${t.rating_words()}", skin.accent_text) }
+                }
+            }
+            if !compact {
+                if ui_poster(s, t.id) is .Some(img) {
+                    ui_cmp_poster_frame(mut v, "hero-poster", poster_w, poster_h, img, skin)
+                } else {
+                    v.col("hero-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                        v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.title_big)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ui_cmp_continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: u64, skin: UiSkin, w: f32) {
+    let sc = ui_cmp_scale_of(s)
+    let t = g.title.clone()
+    let wt = g.watch.clone()
+    let frac = if wt.finished { 1.0 } else if wt.duration > 0.0 { std.num.clamp(wt.position / wt.duration, 0.0, 1.0).to_f32() } else { 0.0 }
+    let pct = (frac * 100.0).to_u64()
+    let base_label = if wt.label.is_empty() { "Resume" } else { wt.label.clone() }
+    let resume = if wt.finished {
+        if wt.label.is_empty() { "Watched" } else { "${wt.label} · Watched" }
+    } else if wt.duration > 0.0 {
+        "${base_label} · ${pct}%"
+    } else {
+        base_label
+    }
+    let pad = 10.0 * sc
+    let thumb_w = 60.0 * sc
+    let thumb_h = 88.0 * sc
+    let gap = 12.0 * sc
+    let remove_w = 74.0 * sc
+    let main_w = std.num.max(w - pad * 2.0 - thumb_w - gap * 2.0 - remove_w, 80.0)
+    let card_h = 112.0 * sc
+    v.row_ix(col, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: card_h }, gap, align: .Center, style: skin.card }) { mut v =>
+        v.on_click(Msg.Open(t.id.clone()))
+        if ui_poster(s, t.id) is .Some(img) {
+            ui_cmp_poster_frame(mut v, "thumb", thumb_w, thumb_h, img, skin)
+        } else {
+            v.col("thumb-ghost", ui.Box { w: .Fixed { pt: thumb_w }, h: .Fixed { pt: thumb_h }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.faint_text)
+            }
+        }
+        v.col("main", ui.Box { w: .Fill, gap: 5.0 * sc }) { mut v =>
+            v.on_click(Msg.Open(t.id.clone()))
+            v.text_box("name", t.name, .Fill, .Fixed { pt: 34.0 * sc }, skin.name)
+            v.col("track", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 * sc }, style: skin.progress_track }) { mut v =>
+                if frac > 0.0 {
+                    let fill_w = std.num.max(std.num.min(main_w * frac, main_w), 4.0 * sc)
+                    v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 * sc }, style: skin.progress_fill })
+                }
+            }
+            v.text_box("resume", resume, .Fill, .Fixed { pt: 16.0 * sc }, skin.meta)
+        }
+        v.button_styled("remove", "Remove", skin.chip, Msg.RemoveContinue(t.id.clone()))
+    }
+}
+
+fn ui_cmp_continue_list(mut v: ui.View<Msg>, items: Vec<hematograph.core.Going>, s: State, skin: UiSkin, m: UiMetrics) {
+    let count = items.len()
+    if count == 0u64 { return }
+    let sc = ui_cmp_scale_of(s)
+    let cols = if m.compact { 1u64 } else { 2u64 }
+    let gap = if m.compact { 12.0 * sc } else { 16.0 * sc }
+    let cw = (m.content_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let end = std.num.min(count, 8u64)
+    let rows = (end + cols - 1u64) / cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: 112.0 * sc }, gap }) { mut v =>
+            for c in 0..cols {
+                let ix = r * cols + c
+                if ix < end { ui_cmp_continue_card(mut v, items[ix], s, c, skin, cw) }
+            }
+        }
+    }
+}
+
+fn ui_cmp_empty(mut v: ui.View<Msg>, skin: UiSkin, key: str, message: str, hint: str) {
+    v.col(key, ui.Box { h: .Hug, gap: 8.0, style: skin.group, align: .Center, justify: .Center }) { mut v =>
+        v.text("message", message, skin.section)
+        if !hint.is_empty() { v.text_box("hint", hint, .Fill, .Hug, skin.sub_center) }
+    }
+}
+
+fn ui_cmp_person_chips(mut v: ui.View<Msg>, skin: UiSkin, key: str, label: str, names: Vec<str>) {
+    if names.is_empty() { return }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", label, skin.eyebrow)
+        let rows = (names.len() + 1u64) / 2u64
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for c in 0..2u64 {
+                    let ix = r * 2u64 + c
+                    if ix < names.len() {
+                        v.button_styled("p${ix}", names[ix], skin.chip, Msg.SearchPerson(names[ix].clone()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ui_cmp_toast(mut v: ui.View<Msg>, s: State, skin: UiSkin, vp_w: f32, vp_h: f32) {
+    if s.notice.is_empty() { return }
+    if !s.settings.notifications && !s.notice_error { return }
+    let sc = ui_cmp_scale_of(s)
+    let compact = vp_w < 900.0
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let max_w = std.num.min(380.0 * sc, std.num.max(vp_w - 32.0, 220.0))
+    let pad = ui.Insets.xy(if compact { 16.0 * sc } else { 24.0 * sc }, 20.0 * sc)
+    let toast_style = if s.notice_error { skin.banner_error } else { skin.banner }
+    v.col("toast-layer", ui.Box { w: .Fill, h: .Fill, align: if compact { .Center } else { .End }, justify: .End, pad, style: layer }) { mut v =>
+        v.row("toast", ui.Box { w: .Fill, max_w, min_h: 44.0 * sc, gap: 10.0 * sc, align: .Center, style: toast_style }) { mut v =>
+            v.text("icon", if s.notice_error { "!" } else { "i" }, if s.notice_error { skin.danger_text } else { skin.accent_text })
+            v.text_box("text", s.notice, .Fill, .Hug, skin.name)
+            v.button_styled("dismiss", "Dismiss", skin.ghost_btn, Msg.DismissNotice)
+        }
+    }
+}
+
+fn ui_cmp_modal(mut v: ui.View<Msg>, s: State, skin: UiSkin) {
+    if s.confirm.is_empty() { return }
+    let sc = ui_cmp_scale_of(s)
+    let vp = v.vp()
+    let compact = vp.w < 900.0
+    let base_w = if compact { 380.0 * sc } else { 440.0 * sc }
+    let w = std.num.min(base_w, std.num.max(vp.w - 32.0, 240.0))
+    let destructive = s.confirm == "history" || s.confirm == "saved" || s.confirm == "reset" || s.confirm.starts_with("remove:")
+    v.col("modal", ui.Box { w: .Fill, h: .Fill, style: skin.modal_backdrop, align: .Center, justify: .Center, pad: ui.Insets.all(16.0 * sc) }) { mut v =>
+        v.col("modal-card", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 14.0 * sc, style: skin.modal_card }) { mut v =>
+            v.text("eyebrow", "Confirm", skin.eyebrow)
+            v.text_box("prompt", ui_confirm_prompt(s.confirm.clone()), .Fill, .Hug, skin.sub)
+            v.row("actions", ui.Box { gap: 10.0 * sc, align: .Center, justify: .End }) { mut v =>
+                v.button_styled("cancel", "Cancel", skin.button, Msg.CancelConfirm)
+                v.button_styled("ok", "Confirm", if destructive { skin.danger_btn } else { skin.primary }, Msg.Confirm)
+            }
+        }
+    }
+}

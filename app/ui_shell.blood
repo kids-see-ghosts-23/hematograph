@@ -1,0 +1,119 @@
+namespace hematograph
+
+// App shell: sidebar, topbar, page router, overlays and global keyboard shortcuts.
+
+fn sh_page_title(s: State) -> str {
+    if s.section == "SOURCES" {
+        if s.selected is .Some(t) { return t.name.clone() }
+        return "Details".clone()
+    }
+    if s.section == "SEARCH" { return "Search".clone() }
+    if s.section == "LIBRARY" { return "Library".clone() }
+    if s.section == "DOWNLOADS" { return "Downloads".clone() }
+    if s.section == "SETTINGS" { return "Settings".clone() }
+    "Home".clone()
+}
+
+pub fn ui_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods {}, Msg.FocusSearch)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { ctrl: true }, Msg.FocusSearch)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods {}, Msg.Back)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
+
+    let p = ui_palette(s)
+    let sc = hematograph.core.font_scale(s.settings.font_size)
+    let skin = ui_skin(mut v, p, sc)
+    let vp = v.vp()
+    let m = ui_metrics(vp.w, s.settings.sidebar_hidden, sc)
+    let hidden = s.settings.sidebar_hidden
+    let expanded = !hidden && vp.w >= 980.0
+    let side_w = if expanded {
+        if vp.w >= 1500.0 { ui_sp(240.0, sc) } else { ui_sp(232.0, sc) }
+    } else if !hidden {
+        ui_sp(68.0, sc)
+    } else {
+        0.0
+    }
+    let nav_section = if s.section == "SOURCES" { s.return_section.clone() } else { s.section.clone() }
+    let home_on = nav_section == "HOME"
+    let search_on = nav_section == "SEARCH"
+    let library_on = nav_section == "LIBRARY"
+    let downloads_on = nav_section == "DOWNLOADS"
+    let settings_on = nav_section == "SETTINGS"
+    let can_go_back = s.history.len() > 0u64 || s.section != "HOME" || !s.query.is_empty() || !s.person.is_empty()
+    let title = sh_page_title(s)
+    let search_id = ui.Id.root().child("root").child("shell").child("top").child("search")
+
+    v.stack("root", ui.Box { h: .Fill, style: skin.root }) { mut v =>
+        v.col("shell", ui.Box { h: .Fill, style: skin.root }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed { pt: ui_sp(60.0, sc) }, gap: ui_sp(12.0, sc), align: .Center, style: skin.topbar }) { mut v =>
+                if hidden {
+                    v.button_styled("menu", "Menu", skin.ghost_btn, Msg.ToggleSidebar)
+                }
+                v.button_styled("back", if can_go_back { "← Back" } else { "Back" }, if can_go_back { skin.button } else { skin.ghost_btn }, Msg.Back)
+                if vp.w >= 760.0 {
+                    v.col("title-wrap", ui.Box { w: .Fixed { pt: ui_sp(140.0, sc) }, h: .Hug, justify: .Center }) { mut v =>
+                        v.text_box("title", title, .Fill, .Hug, skin.name)
+                    }
+                }
+                v.field("search", "Search films, series or people", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: ui_sp(40.0, sc) }, style: skin.field, font: .Some(ui_font(13.0, ui.FACE_REGULAR, sc)) }, { move q => Msg.Search(q) })
+                if !s.query.is_empty() { v.button_styled("clear", "×", skin.ghost_btn, Msg.ClearSearch) }
+                v.button_styled("go", "Search", skin.primary, Msg.Submit)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit)
+            }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                if !hidden {
+                    if expanded {
+                        v.col("side", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, gap: ui_sp(8.0, sc), style: skin.sidebar }) { mut v =>
+                            v.row("brand-row", ui.Box { gap: ui_sp(10.0, sc), align: .Center, h: .Fixed { pt: ui_sp(36.0, sc) } }) { mut v =>
+                                v.rect("mark", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: ui_sp(24.0, sc) }, style: skin.bar })
+                                v.button_styled("brand", "Hematograph", skin.brand, Msg.Home)
+                            }
+                            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: skin.rule })
+                            v.text("label", "Browse", skin.side_label)
+                            v.button_box("home", "Home", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
+                            v.button_box("search", "Search", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if search_on { skin.nav_on } else { skin.nav }, Msg.FocusSearch)
+                            v.button_box("library", "Library", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if library_on { skin.nav_on } else { skin.nav }, Msg.Library)
+                            let dl_label = if s.downloads.is_empty() { "Downloads" } else { "Downloads  ${s.downloads.len()}" }
+                            v.button_box("downloads", dl_label, .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if downloads_on { skin.nav_on } else { skin.nav }, Msg.Downloads)
+                            v.button_box("settings", "Settings", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if settings_on { skin.nav_on } else { skin.nav }, Msg.Settings)
+                            v.space()
+                            v.button_styled("hide", "Hide sidebar", skin.ghost_btn, Msg.ToggleSidebar)
+                        }
+                    } else {
+                        v.col("side", ui.Box { w: .Fixed { pt: side_w }, h: .Fill, gap: ui_sp(8.0, sc), style: skin.sidebar, align: .Center }) { mut v =>
+                            v.button_box("brand", "H", .Fill, .Fixed { pt: ui_sp(36.0, sc) }, skin.brand, Msg.Home)
+                            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: skin.rule })
+                            v.button_box("home", "H", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
+                            v.button_box("search", "S", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if search_on { skin.nav_on } else { skin.nav }, Msg.FocusSearch)
+                            v.button_box("library", "L", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if library_on { skin.nav_on } else { skin.nav }, Msg.Library)
+                            v.button_box("downloads", "Dl", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if downloads_on { skin.nav_on } else { skin.nav }, Msg.Downloads)
+                            v.button_box("settings", "St", .Fill, .Fixed { pt: ui_sp(40.0, sc) }, if settings_on { skin.nav_on } else { skin.nav }, Msg.Settings)
+                            v.space()
+                            v.button_styled("hide", "‹", skin.ghost_btn, Msg.ToggleSidebar)
+                        }
+                    }
+                }
+                v.scroll("content", ui.Box { h: .Fill, gap: ui_sp(24.0, sc), pad: ui.Insets.xy(m.pad, ui_sp(22.0, sc)) }) { mut v =>
+                    v.row("content-center", ui.Box { w: .Fill, h: .Hug, justify: .Center, align: .Start }) { mut v =>
+                        v.col("page", ui.Box { w: .Fill, h: .Hug, max_w: 1440.0, gap: ui_sp(24.0, sc) }) { mut v =>
+                            if s.section == "SOURCES" { ui_page_detail(s, mut v, skin, m) }
+                            else if s.section == "DOWNLOADS" { ui_page_downloads(s, mut v, skin, m) }
+                            else if s.section == "LIBRARY" { ui_page_library(s, mut v, skin, m) }
+                            else if s.section == "SETTINGS" { ui_page_settings(s, mut v, skin, m) }
+                            else if s.section == "SEARCH" { ui_page_search(s, mut v, skin, m) }
+                            else { ui_page_home(s, mut v, skin, m) }
+                        }
+                    }
+                }
+            }
+        }
+        ui_cmp_toast(mut v, s, skin, vp.w, vp.h)
+        ui_cmp_modal(mut v, s, skin)
+    }
+
+    let hov = v.hovered()
+    let cursor = if hov.is_none() { ui.PointerCursor.Default } else if hov == search_id { ui.PointerCursor.Text } else { ui.PointerCursor.Pointer }
+    if s.window_handle != 0u64 { let _ = ui.WindowHost.set_cursor(s.window_handle, cursor.raw()) }
+}

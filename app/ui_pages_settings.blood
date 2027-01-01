@@ -1,0 +1,180 @@
+namespace hematograph
+
+// Settings and Downloads pages for the reworked Hematograph interface.
+
+fn ui_setting_row(mut v: ui.View<Msg>, skin: UiSkin, key: str, label: str, desc: str, action: str, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 16.0, style: skin.group_row }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, skin.name)
+            if !desc.is_empty() { v.text_box("desc", desc, .Fill, .Hug, skin.sub) }
+        }
+        v.button_styled("action", action, skin.button, move msg)
+    }
+}
+
+fn ui_setting_danger(mut v: ui.View<Msg>, skin: UiSkin, key: str, label: str, desc: str, action: str, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 16.0, style: skin.group_row }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, skin.name)
+            if !desc.is_empty() { v.text_box("desc", desc, .Fill, .Hug, skin.sub) }
+        }
+        v.button_styled("action", action, skin.danger_btn, move msg)
+    }
+}
+
+fn ui_page_settings(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    let sc = hematograph.core.font_scale(s.settings.font_size)
+    let q = match s.settings.quality { .SD => hematograph.core.Quality.HD, .HD => hematograph.core.Quality.FullHD, .FullHD => hematograph.core.Quality.UltraHD, .UltraHD => hematograph.core.Quality.SD, .Unknown => hematograph.core.Quality.FullHD }
+    let volume_word = "${(s.settings.volume * 100.0).to_u64()}%"
+    let download_path = if s.settings.download_dir.is_empty() { "Default engine folder" } else { s.settings.download_dir.clone() }
+    let look_system = s.settings.look is .System
+    let look_night = s.settings.look is .Night
+    let look_paper = s.settings.look is .Paper
+    v.col("page-settings", ui.Box { gap: 22.0 * sc, max_w: 900.0 * sc }) { mut v =>
+        ui_cmp_page_head(mut v, skin, "head", "Preferences", "Settings", "Appearance, playback and local data.", "")
+
+        v.col("appearance-sec", ui.Box { gap: 10.0 * sc }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "appearance-head", "Appearance", "Theme and layout")
+            v.col("appearance-group", ui.Box { gap: 8.0 * sc, style: skin.group }) { mut v =>
+                v.row("look-row", ui.Box { align: .Center, gap: 16.0, style: skin.group_row }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                        v.text_box("label", "Theme", .Fill, .Hug, skin.name)
+                        v.text_box("desc", "Follow the desktop theme, or force Night or Paper.", .Fill, .Hug, skin.sub)
+                    }
+                    v.row("look-options", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        v.button_styled("look-system", "System", if look_system { skin.chip_on } else { skin.chip }, Msg.SetLook(hematograph.core.Look.System))
+                        v.button_styled("look-night", "Night", if look_night { skin.chip_on } else { skin.chip }, Msg.SetLook(hematograph.core.Look.Night))
+                        v.button_styled("look-paper", "Paper", if look_paper { skin.chip_on } else { skin.chip }, Msg.SetLook(hematograph.core.Look.Paper))
+                    }
+                }
+                ui_setting_row(mut v, skin, "font-row", "Font", "Interface font family. Applies across the app.", hematograph.core.font_words(s.settings.font.clone()), Msg.CycleFont)
+                ui_setting_row(mut v, skin, "font-size-row", "Font size", "Base interface text size, from 11 to 18 pt.", "${s.settings.font_size} pt", Msg.CycleFontSize)
+                ui_setting_row(mut v, skin, "sidebar-row", "Sidebar", "Show or hide the navigation sidebar.", if s.settings.sidebar_hidden { "Hidden" } else { "Visible" }, Msg.ToggleSidebar)
+            }
+        }
+
+        v.col("playback-sec", ui.Box { gap: 10.0 * sc }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "playback-head", "Playback", "Streaming and player defaults")
+            v.col("playback-group", ui.Box { gap: 8.0 * sc, style: skin.group }) { mut v =>
+                ui_setting_row(mut v, skin, "quality-row", "Quality", "Preferred print quality; best seeded match wins.", s.settings.quality.words(), Msg.SetQuality(q))
+                ui_setting_row(mut v, skin, "speech-row", "Audio language", "Preferred spoken language when ranking torrents.", hematograph.core.language_words(s.settings.speech), Msg.CycleSpeech)
+                ui_setting_row(mut v, skin, "subs-row", "Subtitles", "Preferred subtitle language (cycles through off and every language).", if s.settings.subtitles.is_empty() { "Off" } else { hematograph.core.language_words(s.settings.subtitles) }, Msg.ToggleSubtitles)
+                ui_setting_row(mut v, skin, "player-row", "Media player", "External player used for films and episodes.", hematograph.core.player_words(s.settings.player), Msg.CyclePlayer)
+                ui_setting_row(mut v, skin, "sub-font-row", "Subtitle font", "Player subtitle font family.", hematograph.core.font_words(s.settings.subtitle_font.clone()), Msg.CycleSubtitleFont)
+                ui_setting_row(mut v, skin, "sub-size-row", "Subtitle size", "Player subtitle size, from 24 to 72 pt.", "${s.settings.subtitle_size} pt", Msg.CycleSubtitleSize)
+                v.row("subtitle-preview", ui.Box { gap: 12.0, align: .Center, style: skin.group_row }) { mut v =>
+                    v.text("sample", "Aa", skin.title_big)
+                    v.col("copy", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.text("label", "Subtitle preview", skin.name)
+                        v.text_box("desc", "${s.settings.subtitle_font} · ${s.settings.subtitle_size} pt — The quick brown fox jumps over the lazy dog.", .Fill, .Hug, skin.sub)
+                    }
+                }
+                ui_setting_row(mut v, skin, "volume-row", "Volume", "Default player volume.", volume_word, Msg.CycleVolume)
+                ui_setting_row(mut v, skin, "autoplay-row", "Autoplay next", "Start the next episode after the current one.", if s.settings.autoplay_next { "On" } else { "Off" }, Msg.ToggleAutoplay)
+                ui_setting_row(mut v, skin, "skip-row", "Skip intros", "Offer to skip intros and recaps when known.", if s.settings.skip_intros { "On" } else { "Off" }, Msg.ToggleSkipIntros)
+            }
+        }
+
+        v.col("notify-sec", ui.Box { gap: 10.0 * sc }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "notify-head", "Notifications", "Completion notices")
+            v.col("notify-group", ui.Box { gap: 8.0 * sc, style: skin.group }) { mut v =>
+                ui_setting_row(mut v, skin, "notify-row", "Notifications", "Show brief notices for completed actions.", if s.settings.notifications { "On" } else { "Off" }, Msg.ToggleNotifications)
+            }
+        }
+
+        v.col("data-sec", ui.Box { gap: 10.0 * sc }) { mut v =>
+            ui_cmp_section_head(mut v, skin, "data-head", "Data and storage", "Local downloads and history")
+            v.col("data-group", ui.Box { gap: 8.0 * sc, style: skin.group }) { mut v =>
+                ui_setting_row(mut v, skin, "disc-row", "Download budget", "Disk budget for torrent downloads.", "${s.settings.disc_gb} GB", Msg.CycleDisc)
+                v.col("download-path-row", ui.Box { gap: 4.0, style: skin.group_row }) { mut v =>
+                    v.text("label", "Download folder", skin.name)
+                    v.text_box("path", download_path, .Fill, .Hug, skin.meta)
+                }
+                ui_setting_danger(mut v, skin, "clear-row", "Watch history", "Clear progress and history. Saved titles stay.", "Clear history", Msg.AskConfirm("history"))
+                ui_setting_danger(mut v, skin, "clear-saved-row", "Saved titles", "Remove every title from your saved list.", "Clear saved", Msg.AskConfirm("saved"))
+                ui_setting_danger(mut v, skin, "reset-row", "Reset settings", "Restore every preference to its default value.", "Reset", Msg.AskConfirm("reset"))
+            }
+        }
+    }
+}
+
+fn ui_page_downloads(s: State, mut v: ui.View<Msg>, skin: UiSkin, m: UiMetrics) {
+    let sc = hematograph.core.font_scale(s.settings.font_size)
+    let busy = if s.downloads_loading { "Refreshing" } else { "" }
+    let bar_w = std.num.max(m.content_w - 120.0 * sc, 120.0)
+    v.col("page-downloads", ui.Box { gap: 20.0 * sc }) { mut v =>
+        ui_cmp_page_head(mut v, skin, "head", "Local engine", "Downloads", "Torrents fetched by the local engine, saved to your download folder.", busy)
+        v.row("dl-actions", ui.Box { align: .Center, gap: 10.0 * sc }) { mut v =>
+            v.button_styled("dl-refresh", "Refresh", skin.button, Msg.RefreshDownloads)
+            v.space()
+            v.text_box("dl-hint", "Files are stored in your download folder.", .Fill, .Hug, skin.meta)
+        }
+        if !s.downloads_error.is_empty() {
+            v.row("dl-error", ui.Box { gap: 12.0 * sc, align: .Center, style: skin.banner_error }) { mut v =>
+                v.text_box("msg", s.downloads_error, .Fill, .Hug, skin.name)
+                v.button_styled("dl-retry", "Retry", skin.button, Msg.RefreshDownloads)
+            }
+        }
+        if s.downloads.is_empty() {
+            if s.downloads_loading {
+                v.col("dl-loading", ui.Box { gap: 8.0 * sc }) { mut v =>
+                    for i in 0..3u64 {
+                        v.rect("dl-ghost-${i}", ui.Box { h: .Fixed { pt: 88.0 * sc }, style: skin.ghost_row })
+                    }
+                }
+            } else if s.downloads_error.is_empty() {
+                ui_cmp_empty(mut v, skin, "dl-empty", "No downloads yet", "Open a title and press Download on a torrent print. Completed files can be played or opened here.")
+            }
+        } else {
+            for i in 0..s.downloads.len() {
+                let t = s.downloads[i].clone()
+                let base_frac = ui_download_frac(t.clone())
+                let frac = if base_frac == 0.0 && t.total_bytes > 0u64 && t.downloaded_bytes > 0u64 {
+                    std.num.clamp(t.downloaded_bytes.to_f64() / t.total_bytes.to_f64(), 0.0, 1.0).to_f32()
+                } else { base_frac }
+                let pct = (frac * 100.0).to_u64()
+                let paused = t.state == "paused"
+                let err = match t.error { .Some(e) => e.clone(), .None => "" }
+                let status = if !err.is_empty() { "Failed" }
+                    else if t.finished { "Complete" }
+                    else if paused { "Paused · ${pct}%" }
+                    else if t.state == "resolving" || t.state == "checking" || t.state == "fetching_metadata" { "Preparing · ${pct}%" }
+                    else if t.download_bps == 0u64 { "Waiting for peers · ${pct}%" }
+                    else { "Downloading · ${pct}%" }
+                let parts: Vec<str> = []
+                parts.push(status.clone())
+                if t.total_bytes > 0u64 { parts.push("${hematograph.core.size_words(t.downloaded_bytes)} / ${hematograph.core.size_words(t.total_bytes)}") }
+                if t.download_bps > 0u64 { parts.push("${hematograph.core.size_words(t.download_bps)}/s") }
+                if t.peers.live > 0u32 { parts.push("${t.peers.live} peers") }
+                let meta = std.text.join(parts, "  ·  ")
+                let folder = match t.output_folder { .Some(f) => f.clone(), .None => "" }
+                v.col("dl-row-${i}", ui.Box { min_h: 88.0 * sc, gap: 10.0 * sc, style: skin.src_row }) { mut v =>
+                    v.row("head", ui.Box { gap: 14.0 * sc, align: .Center }) { mut v =>
+                        v.col("copy", ui.Box { w: .Fill, gap: 5.0 * sc }) { mut v =>
+                            v.text_box("name", if t.name.is_empty() { t.info_hash.clone() } else { t.name.clone() }, .Fill, .Hug, skin.name)
+                            v.text_box("status", status, .Fill, .Hug, skin.meta)
+                            v.text_box("meta", meta, .Fill, .Hug, skin.meta)
+                            if !err.is_empty() { v.text_box("error", err, .Fill, .Hug, skin.danger_text) }
+                            if !folder.is_empty() { v.text_box("path", folder, .Fill, .Hug, skin.faint_text) }
+                        }
+                        v.row("actions", ui.Box { gap: 6.0 * sc, align: .Center }) { mut v =>
+                            if t.finished {
+                                v.button_styled("play", "Play", skin.primary, Msg.PlayDownload { hash: t.info_hash.clone() })
+                                v.button_styled("open", "Open folder", skin.button, Msg.OpenDownload { hash: t.info_hash.clone() })
+                            } else {
+                                v.button_styled("toggle", if paused { "Resume" } else { "Pause" }, skin.button, Msg.DownloadAction { hash: t.info_hash.clone(), action: if paused { 1u8 } else { 0u8 } })
+                            }
+                            v.button_styled("remove", "Remove", skin.danger_btn, Msg.AskConfirm("remove:${t.info_hash}"))
+                        }
+                    }
+                    v.col("track", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 5.0 * sc }, style: skin.progress_track }) { mut v =>
+                        if frac > 0.0 {
+                            let fill_w = std.num.min(std.num.max(bar_w * frac, 5.0 * sc), bar_w)
+                            v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 5.0 * sc }, style: skin.progress_fill })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

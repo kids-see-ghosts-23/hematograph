@@ -32,6 +32,11 @@ pub enum Msg {
     CyclePlayer
     CycleFont
     CycleFontSize
+    SetLook(hematograph.core.Look)
+    CycleSubtitleFont
+    CycleSubtitleSize
+    RemoveRecentSearch(str)
+    ClearRecentSearches
     ToggleSkipIntros
     CycleVolume
     ToggleNotifications
@@ -63,6 +68,7 @@ enum Job {
     Downloads
     DownloadAction { hash: str, action: u8 }
     OpenDownload { hash: str }
+    Theme
 }
 
 enum Event {
@@ -78,6 +84,8 @@ enum Event {
     Person { items: Vec<hematograph.core.Title>, gen: u64 }
     Downloads { items: Vec<hematograph.engine.Torrent>, ok: bool, message: str }
     Notice { text: str, error: bool }
+    OpenDone { text: str, error: bool }
+    SystemColors { colors: SysColors }
 }
 
 struct PlayReq {
@@ -90,6 +98,22 @@ struct PlayReq {
     download_hash: str = ""
     player: str = "mpv"
     volume: f64 = 0.8
+    subtitle_font: str = ""
+    subtitle_size: u32 = 0
+}
+
+pub struct NavPlace {
+    section: str = "HOME"
+    selected: Option<hematograph.core.Title> = .None
+    detail: Option<hematograph.core.Detail> = .None
+    selected_episode: Option<hematograph.core.Episode> = .None
+    season: u32 = 1
+    filter: u8 = 0
+    query: str = ""
+    person: str = ""
+    results: Vec<hematograph.core.Title> = []
+    sources: Vec<hematograph.core.Source> = []
+    return_section: str = "HOME"
 }
 
 @derive(Copy, Eq)
@@ -145,6 +169,9 @@ pub struct State {
     sys: SysColors = SysColors {}
     font_ready: bool = false
     font_registered: str = ""
+    history: Vec<NavPlace> = []
+    theme_busy: bool = false
+    native_light: bool = false
 
     home_loading: bool = false
     search_loading: bool = false
@@ -367,24 +394,24 @@ fn act_download(engine_home: str, hash: str, action: u8) -> Event needs { hemato
 fn open_download_folder(engine_home: str, hash: str) -> Event needs { std.sys.Process, std.sys.Net, hematograph.engine.Sockets } {
     let engine = hematograph.engine.Engine.at(engine_home)
     if !engine.is_up() {
-        return Event.Notice { text: "Engine is not running.", error: true }
+        return Event.OpenDone { text: "Engine is not running.", error: true }
     }
     match (try engine.torrent(hash)).ok() {
         .Some(t) => {
             match t.output_folder {
                 .Some(folder) => {
                     if folder.is_empty() {
-                        return Event.Notice { text: "Download folder is not known yet.", error: true }
+                        return Event.OpenDone { text: "Download folder is not known yet.", error: true }
                     }
                     let cmd = std.sys.command("xdg-open")
                     cmd.args.push(folder.clone())
                     let ok = match (try std.sys.Process.run(cmd)).ok() { .Some(_) => true, .None => false }
-                    Event.Notice { text: if ok { "Opened ${folder}" } else { "Could not open download folder." }, error: !ok }
+                    Event.OpenDone { text: if ok { "Opened ${folder}" } else { "Could not open download folder." }, error: !ok }
                 }
-                .None => Event.Notice { text: "Download folder is not known yet.", error: true }
+                .None => Event.OpenDone { text: "Download folder is not known yet.", error: true }
             }
         }
-        .None => Event.Notice { text: "Download was not found.", error: true }
+        .None => Event.OpenDone { text: "Download was not found.", error: true }
     }
 }
 
@@ -430,6 +457,11 @@ fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str, 
             Job.Downloads => read_downloads(engine_home.clone())
             Job.DownloadAction { hash, action } => act_download(engine_home.clone(), hash, action)
             Job.OpenDownload { hash } => open_download_folder(engine_home.clone(), hash)
+            Job.Theme => {
+                let suffix = "/.local/share/hematograph/engine"
+                let home = if engine_home.ends_with(suffix) { engine_home[..engine_home.len() - suffix.len()].clone() } else { "" }
+                Event.SystemColors { colors: system_colors_at(home) }
+            }
         }
         let _ = std.sync.Sink.send(out, move event)
     }
@@ -467,12 +499,14 @@ fn poster_worker(move arg: (std.sync.Channel<hematograph.core.Title>, std.sync.S
     0u64
 }
 
-fn launch_player(player: str, url: str, position: f64, volume: f64) -> bool needs { std.sys.Process } {
+fn launch_player(player: str, url: str, position: f64, volume: f64, sub_font: str, sub_size: u32) -> bool needs { std.sys.Process } {
     let chosen = if player.is_empty() { "mpv" } else { player }
     let cmd = std.sys.command(chosen)
     let vol = std.num.clamp(volume, 0.0, 1.0) * 100.0
     if chosen == "mpv" {
         cmd.args.push("--force-window=yes")
+        if !sub_font.is_empty() { cmd.args.push("--sub-font=${sub_font}") }
+        if sub_size > 0u32 { cmd.args.push("--sub-font-size=${sub_size}") }
         if position >= 60.0 { cmd.args.push("--start=${position.to_i64()}") }
         cmd.args.push("--volume=${vol.to_i64()}")
     } else if chosen == "vlc" {
@@ -540,7 +574,7 @@ fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) 
             return
         }
         let path = "${folder}/${rel}"
-        let ok = launch_player(job.player.clone(), path.clone(), 0.0, job.volume)
+        let ok = launch_player(job.player.clone(), path.clone(), 0.0, job.volume, job.subtitle_font.clone(), job.subtitle_size)
         if !ok {
             let _ = std.sync.Sink.send(out, Event.Notice { text: "Could not open ${hematograph.core.player_words(job.player.clone())}.", error: true })
         } else {
@@ -588,12 +622,12 @@ fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) 
         }
         let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
         let url = "http://127.0.0.1:7878/api/v1/torrents/${hash}/stream/${f.index}"
-        let ok = launch_player(job.player.clone(), url, job.position, job.volume)
+        let ok = launch_player(job.player.clone(), url, job.position, job.volume, job.subtitle_font.clone(), job.subtitle_size)
         let msg = if ok { "Playback finished." } else { "Could not open ${hematograph.core.player_words(job.player.clone())}." }
         play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
     } else {
         let _ = std.sync.Sink.send(out, Event.PlaybackNotice { text: "Starting player..." })
-        let ok = launch_player(job.player.clone(), job.source.url.clone(), job.position, job.volume)
+        let ok = launch_player(job.player.clone(), job.source.url.clone(), job.position, job.volume, job.subtitle_font.clone(), job.subtitle_size)
         let msg = if ok { "Playback finished." } else { "Could not open ${hematograph.core.player_words(job.player.clone())}." }
         play_done(out, job.title.clone(), job.video.clone(), job.label.clone(), job.position, ok, msg)
     }
@@ -844,6 +878,9 @@ fn parse_theme_colors(text: str) -> Option<SysColors> {
 }
 fn omarchy_colors() -> Option<SysColors> needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
+    omarchy_colors_at(home)
+}
+fn omarchy_colors_at(home: str) -> Option<SysColors> needs { std.sys.Fs } {
     let direct = "${home}/.local/state/omarchy/current/theme/colors.toml"
     if read_theme_text(direct) is .Some(text) {
         if parse_theme_colors(text) is .Some(sc) { return .Some(sc) }
@@ -878,7 +915,11 @@ fn gsettings_is_dark() -> bool needs { std.sys.Process } {
     true
 }
 fn system_colors() -> SysColors needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if omarchy_colors() is .Some(sc) { return sc }
+    let home = std.sys.Env.var("HOME") ?? ""
+    system_colors_at(home)
+}
+fn system_colors_at(home: str) -> SysColors needs { std.sys.Fs, std.sys.Process } {
+    if omarchy_colors_at(home) is .Some(sc) { return sc }
     if gsettings_is_dark() { return SysColors {} }
     SysColors {
         ok: true, dark: false, bg: 0xF4F1EA, surface: 0xFFFDF8, raised: 0xEDE8DC,
@@ -1807,12 +1848,109 @@ fn draw_old(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
     if s.window_handle != 0u64 { let _ = ui.WindowHost.set_cursor(s.window_handle, cursor.raw()) }
 }
 
-fn submit_search(mut s: State) needs { std.sys.Clock } {
+fn nav_snapshot(s: State) -> NavPlace {
+    NavPlace {
+        section: s.section.clone()
+        selected: s.selected.clone()
+        detail: s.detail.clone()
+        selected_episode: s.selected_episode.clone()
+        season: s.season
+        filter: s.filter
+        query: s.query.clone()
+        person: s.person.clone()
+        results: s.results.clone()
+        sources: s.sources.clone()
+        return_section: s.return_section.clone()
+    }
+}
+
+fn nav_push(mut s: State) {
+    if s.history.len() >= 64u64 { return }
+    let p = nav_snapshot(s)
+    s.history.push(p)
+}
+
+fn nav_restore(mut s: State, p: NavPlace) {
+    s.section = p.section.clone()
+    s.selected = p.selected.clone()
+    s.detail = p.detail.clone()
+    s.selected_episode = p.selected_episode.clone()
+    s.season = p.season
+    s.filter = p.filter
+    s.query = p.query.clone()
+    s.person = p.person.clone()
+    s.results = p.results.clone()
+    s.sources = p.sources.clone()
+    s.return_section = p.return_section.clone()
+    s.search_loading = false
+    s.detail_loading = false
+    s.sources_loading = false
+    s.confirm = ""
+    clear_notice(mut s)
+}
+
+fn nav_back(mut s: State) {
+    if !s.confirm.is_empty() {
+        s.confirm = ""
+        return
+    }
+    let popped: Option<NavPlace> = try { .Some(s.history.pop()?) } catch { _ => .None }
+    if popped is .Some(p) {
+        nav_restore(mut s, p)
+        return
+    }
+    if s.section == "SOURCES" {
+        s.section = if s.return_section.is_empty() { "HOME".clone() } else { s.return_section.clone() }
+        s.selected = .None
+        s.sources = []
+        s.detail = .None
+        s.selected_episode = .None
+        s.sources_loading = false
+        s.detail_loading = false
+        s.sources_gen += 1
+        s.detail_gen += 1
+        clear_notice(mut s)
+        return
+    }
+    if s.section == "SEARCH" {
+        s.search_tick += 1
+        s.search_gen += 1
+        s.query = ""
+        s.results = []
+        s.person = ""
+        s.search_loading = false
+        s.last_search = ""
+        s.section = "HOME"
+        s.selected = .None
+        s.sources = []
+        s.detail = .None
+        s.selected_episode = .None
+        clear_notice(mut s)
+        return
+    }
+    if s.section != "HOME" {
+        s.section = "HOME"
+        s.selected = .None
+        s.sources = []
+        s.detail = .None
+        s.selected_episode = .None
+        s.sources_loading = false
+        s.detail_loading = false
+        s.sources_gen += 1
+        s.detail_gen += 1
+        clear_notice(mut s)
+    } else {
+        clear_notice(mut s)
+    }
+}
+
+fn submit_search(mut s: State) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let q = s.query.trim().clone()
     if q.is_empty() {
         notify(mut s, "Type a title first.", true)
         return
     }
+    if s.section != "SEARCH" { nav_push(mut s) }
     s.search_tick += 1
     s.search_gen += 1
     s.last_search = q.clone()
@@ -1821,10 +1959,13 @@ fn submit_search(mut s: State) needs { std.sys.Clock } {
     s.sources = []
     s.detail = .None
     s.selected_episode = .None
-    s.results = []
     s.person = ""
     s.filter = 0u8
     s.search_loading = true
+    if std.sys.Env.var("HG_VIEW") is .None {
+        hematograph.core.push_recent_search(mut s.settings, q.clone())
+        save_settings(s.settings.clone())
+    }
     clear_notice(mut s)
     s.jobs_out.push(Job.Search { q, gen: s.search_gen })
     s.pending += 1
@@ -1847,6 +1988,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         }
         Msg.Submit => submit_search(mut s)
         Msg.SearchPerson(name) => {
+            nav_push(mut s)
             s.search_tick += 1
             s.search_gen += 1
             s.query = name.clone()
@@ -1874,9 +2016,9 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.search_loading = false
             s.last_search = ""
             clear_notice(mut s)
-            if s.section == "SEARCH" { s.section = "HOME" }
         }
         Msg.Downloads => {
+            if s.section != "DOWNLOADS" { nav_push(mut s) }
             s.section = "DOWNLOADS"
             s.selected = .None
             s.sources = []
@@ -1900,7 +2042,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         }
         Msg.PlayDownload { hash } => {
             clear_notice(mut s)
-            s.plays_out.push(PlayReq { source: hematograph.core.Source { name: "", hash: hash.clone() }, title: hematograph.core.Title { id: "" }, video: "", label: "", position: 0.0, download_hash: hash, player: s.settings.player.clone(), volume: s.settings.volume })
+            s.plays_out.push(PlayReq { source: hematograph.core.Source { name: "", hash: hash.clone() }, title: hematograph.core.Title { id: "" }, video: "", label: "", position: 0.0, download_hash: hash, player: s.settings.player.clone(), volume: s.settings.volume, subtitle_font: s.settings.subtitle_font.clone(), subtitle_size: s.settings.subtitle_size })
         }
         Msg.OpenDownload { hash } => {
             s.jobs_out.push(Job.OpenDownload { hash })
@@ -1912,37 +2054,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             let target = ui.Id.root().child("root").child("shell").child("top").child("search")
             cmds.focus(target)
         }
-        Msg.Escape => {
-            if !s.confirm.is_empty() {
-                s.confirm = ""
-            } else if s.section == "SOURCES" {
-                s.section = s.return_section.clone()
-                s.selected = .None
-                s.sources = []
-                s.detail = .None
-                s.selected_episode = .None
-                s.sources_loading = false
-                s.detail_loading = false
-                clear_notice(mut s)
-                s.sources_gen += 1
-                s.detail_gen += 1
-            } else if s.section == "SEARCH" {
-                s.search_tick += 1
-                s.search_gen += 1
-                s.query = ""
-                s.results = []
-                s.person = ""
-                s.search_loading = false
-                s.last_search = ""
-                s.section = "HOME"
-            } else if s.section != "HOME" {
-                s.section = "HOME"
-                s.selected = .None
-                clear_notice(mut s)
-            } else {
-                clear_notice(mut s)
-            }
-        }
+        Msg.Escape => { nav_back(mut s) }
         Msg.Confirm => {
             let key = s.confirm.clone()
             s.confirm = ""
@@ -1983,6 +2095,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.pending += 1
         }
         Msg.Home => {
+            if s.section != "HOME" { nav_push(mut s) }
             s.section = "HOME"
             s.return_section = "HOME"
             s.selected = .None
@@ -1996,6 +2109,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.detail_gen += 1
         }
         Msg.Library => {
+            if s.section != "LIBRARY" { nav_push(mut s) }
             s.section = "LIBRARY"
             s.return_section = "LIBRARY"
             s.selected = .None
@@ -2010,6 +2124,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             ensure_library_posters(mut s)
         }
         Msg.Settings => {
+            if s.section != "SETTINGS" { nav_push(mut s) }
             s.section = "SETTINGS"
             s.selected = .None
             s.sources = []
@@ -2025,6 +2140,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         }
         Msg.Open(id) => {
             let .Some(t) = find(s, id) else { return }
+            nav_push(mut s)
             if s.section != "SOURCES" { s.return_section = s.section.clone() }
             s.selected = .Some(t.clone())
             s.sources = []
@@ -2069,18 +2185,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             clear_notice(mut s)
             s.sources_gen += 1
         }
-        Msg.Back => {
-            s.section = s.return_section.clone()
-            s.selected = .None
-            s.sources = []
-            s.detail = .None
-            s.selected_episode = .None
-            s.sources_loading = false
-            s.detail_loading = false
-            clear_notice(mut s)
-            s.sources_gen += 1
-            s.detail_gen += 1
-        }
+        Msg.Back => { nav_back(mut s) }
         Msg.Save => {
             let .Some(t) = s.selected.clone() else { return }
             let now = (std.time.wall_ns() / 1_000_000_000)
@@ -2109,6 +2214,20 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         Msg.CyclePlayer => { s.settings.player = hematograph.core.next_player(s.settings.player.clone()); save_settings(s.settings.clone()) }
         Msg.CycleFont => { s.settings.font = hematograph.core.next_font(s.settings.font.clone()); save_settings(s.settings.clone()) }
         Msg.CycleFontSize => { s.settings.font_size = hematograph.core.next_font_size(s.settings.font_size); save_settings(s.settings.clone()) }
+        Msg.SetLook(l) => {
+            s.settings.look = l
+            if l is .System { s.sys = system_colors() }
+            save_settings(s.settings.clone())
+        }
+        Msg.CycleSubtitleFont => { s.settings.subtitle_font = hematograph.core.next_subtitle_font(s.settings.subtitle_font.clone()); save_settings(s.settings.clone()) }
+        Msg.CycleSubtitleSize => { s.settings.subtitle_size = hematograph.core.next_subtitle_size(s.settings.subtitle_size); save_settings(s.settings.clone()) }
+        Msg.RemoveRecentSearch(q) => {
+            let keep: Vec<str> = []
+            for x in s.settings.recent_searches { if x != q { keep.push(x.clone()) } }
+            s.settings.recent_searches = keep
+            save_settings(s.settings.clone())
+        }
+        Msg.ClearRecentSearches => { s.settings.recent_searches = []; save_settings(s.settings.clone()) }
         Msg.ToggleAutoplay => { s.settings.autoplay_next = !s.settings.autoplay_next; save_settings(s.settings.clone()) }
         Msg.ToggleSkipIntros => { s.settings.skip_intros = !s.settings.skip_intros; save_settings(s.settings.clone()) }
         Msg.ToggleNotifications => { s.settings.notifications = !s.settings.notifications; save_settings(s.settings.clone()) }
@@ -2128,9 +2247,10 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             save_settings(s.settings.clone())
         }
         Msg.ThemeTick => {
-            if s.settings.look is .System {
-                let sc = system_colors()
-                if sc != s.sys { s.sys = sc }
+            if s.settings.look is .System && !s.theme_busy {
+                s.theme_busy = true
+                s.jobs_out.push(Job.Theme)
+                s.pending += 1
             }
         }
         Msg.ClearHistory => { s.confirm = "history" }
@@ -2143,7 +2263,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             let pos = s.library.resume_position(t.id.clone(), video.clone())
             s.play_busy = true
             clear_notice(mut s)
-            s.plays_out.push(PlayReq { source: s.sources[i].clone(), title: t, video, label, position: pos, download: false, player: s.settings.player.clone(), volume: s.settings.volume })
+            s.plays_out.push(PlayReq { source: s.sources[i].clone(), title: t, video, label, position: pos, download: false, player: s.settings.player.clone(), volume: s.settings.volume, subtitle_font: s.settings.subtitle_font.clone(), subtitle_size: s.settings.subtitle_size })
             s.pending += 1
         }
         Msg.DownloadSource(i) => {
@@ -2156,7 +2276,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             }
             s.download_busy = true
             clear_notice(mut s)
-            s.plays_out.push(PlayReq { source: src, title: t, video: "", label: "", position: 0.0, download: true, player: s.settings.player.clone(), volume: s.settings.volume })
+            s.plays_out.push(PlayReq { source: src, title: t, video: "", label: "", position: 0.0, download: true, player: s.settings.player.clone(), volume: s.settings.volume, subtitle_font: s.settings.subtitle_font.clone(), subtitle_size: s.settings.subtitle_size })
             s.pending += 1
         }
     }
@@ -2248,7 +2368,7 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
                             let (video2, label2) = if s.selected_episode is .Some(e) { (e.id.clone(), e.tag()) } else { (t.id.clone(), "") }
                             let pos2 = s.library.resume_position(t.id.clone(), video2.clone())
                             s.play_busy = true
-                            s.plays_out.push(PlayReq { source: s.sources[0].clone(), title: t, video: video2, label: label2, position: pos2, download: false, player: s.settings.player.clone(), volume: s.settings.volume })
+                            s.plays_out.push(PlayReq { source: s.sources[0].clone(), title: t, video: video2, label: label2, position: pos2, download: false, player: s.settings.player.clone(), volume: s.settings.volume, subtitle_font: s.settings.subtitle_font.clone(), subtitle_size: s.settings.subtitle_size })
                             s.pending += 1
                         }
                     }
@@ -2322,6 +2442,7 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
             let text = if message.is_empty() { if ok { "Download started: ${name}" } else { "Download failed: ${name}" } } else { message }
             notify(mut s, text, !ok)
             if ok {
+                if s.section != "DOWNLOADS" { nav_push(mut s) }
                 s.section = "DOWNLOADS"
                 s.selected = .None
                 s.sources = []
@@ -2337,6 +2458,19 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
         Event.Notice { text, error } => {
             notify(mut s, text, error)
             true
+        }
+        Event.OpenDone { text, error } => {
+            if s.pending > 0 { s.pending -= 1 }
+            notify(mut s, text, error)
+            true
+        }
+        Event.SystemColors { colors } => {
+            if s.pending > 0 { s.pending -= 1 }
+            s.theme_busy = false
+            if colors != s.sys {
+                s.sys = colors
+                true
+            } else { false }
         }
     }
 }
@@ -2368,6 +2502,7 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     let look_env = std.sys.Env.var("HG_LOOK") ?? ""
     if look_env == "Paper" { state.settings.look = .Paper }
     else if look_env == "Night" { state.settings.look = .Night }
+    state.native_light = effective_theme(state) is ui.tokens.Theme.Light
     if !view.is_empty() {
         state.home_loading = false
         state.jobs_out = []
@@ -2680,6 +2815,15 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
             return 1u8
         }
     }
+    let family0 = hematograph.core.font_words(state.settings.font.clone())
+    r.font(ui.FACE_USER, family0.clone(), 0u8)
+    r.font(ui.FACE_USER + 1u8, family0.clone(), 1u8)
+    r.font(ui.FACE_USER + 2u8, family0.clone(), 3u8)
+    r.font(ui.FACE_USER + 3u8, "JetBrainsMono Nerd Font".clone(), 0u8)
+    r.font(ui.FACE_USER + 4u8, "JetBrainsMono Nerd Font".clone(), 1u8)
+    r.font(ui.FACE_USER + 5u8, "JetBrainsMono Nerd Font".clone(), 3u8)
+    state.font_registered = family0
+    state.font_ready = true
     let poster_rr: u64 = 0
     while r.next(mut state,
         { _s, mut sh =>
@@ -2690,7 +2834,7 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
             if _s.pending > 0u64 || _s.play_busy || _s.download_busy { sh.every("pump", std.time.millis(16), Msg.Pump) }
             if _s.section == "DOWNLOADS" { sh.every("downloads_poll", std.time.millis(1000), Msg.RefreshDownloads) }
             if !_s.notice.is_empty() { sh.every("notice", std.time.millis(250), Msg.TickNotice) }
-            if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(2000), Msg.ThemeTick) }
+            if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(1800), Msg.ThemeTick) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
@@ -2732,14 +2876,22 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
         }
 
         let uploaded = false
+        if !state.font_ready || state.font_registered != state.settings.font {
+            let family = hematograph.core.font_words(state.settings.font.clone())
+            r.font(ui.FACE_USER, family.clone(), 0u8)
+            r.font(ui.FACE_USER + 1u8, family.clone(), 1u8)
+            r.font(ui.FACE_USER + 2u8, family.clone(), 3u8)
+            state.font_registered = family
+            state.font_ready = true
+            changed = true
+        }
+        let want_light = effective_theme(state) is ui.tokens.Theme.Light
+        if want_light != state.native_light {
+            state.native_light = want_light
+            r.with_window(Win.Main) { mut w => let _ = w.set_theme(effective_theme(state)) }
+            changed = true
+        }
         r.with_window(Win.Main) { mut w =>
-            if !state.font_ready || state.font_registered != state.settings.font {
-                let family = hematograph.core.font_words(state.settings.font.clone())
-                let _ = register_ui_fonts(mut w, family.clone())
-                state.font_registered = family
-                state.font_ready = true
-                uploaded = true
-            }
             for p in mut state.posters {
                 if p.id.is_none() && !p.pixels.is_empty() {
                     p.id = w.upload_image(p.pixels, p.width, p.height)
@@ -2782,5 +2934,5 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
-    rd_draw(s, mut v)
+    ui_draw(s, mut v)
 }

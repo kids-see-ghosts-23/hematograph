@@ -55,6 +55,55 @@ pub struct Settings {
     pub font: str = "Noto Sans"
     /// Base interface font size in points (clamped to 10..=20).
     pub font_size: u32 = 13
+    /// Player subtitle font family (one of `font_names`).
+    pub subtitle_font: str = "Noto Sans"
+    /// Player subtitle size in points (clamped to 24..=72).
+    pub subtitle_size: u32 = 42
+    /// Most recent search terms, newest first, at most six.
+    pub recent_searches: Vec<str> = []
+}
+
+/// Clamps a subtitle size to the supported 24..=72 point range.
+pub fn subtitle_size_clamped(size: u32) -> u32 {
+    if size < 24u32 { 24u32 } else if size > 72u32 { 72u32 } else { size }
+}
+
+/// The next player subtitle size: 24, 28, ..., 72, then back to 24.
+pub fn next_subtitle_size(size: u32) -> u32 {
+    let s = subtitle_size_clamped(size)
+    let next = ((s - 24u32) / 4u32 + 1u32) * 4u32 + 24u32
+    if next > 72u32 { 24u32 } else { next }
+}
+
+/// The next player subtitle font family (same cycle as the interface font).
+pub fn next_subtitle_font(name: str) -> str { next_font(name) }
+
+/// Records a search term: trimmed, empty ignored, deduped, newest first, capped at six.
+pub fn push_recent_search(mut s: Settings, q: str) {
+    let term = q.trim()
+    if term.is_empty() { return }
+    let out: Vec<str> = []
+    out.push(term.clone())
+    for e in s.recent_searches {
+        if out.len() >= 6u64 { break }
+        if e != term { out.push(e.clone()) }
+    }
+    s.recent_searches = out
+}
+
+/// Drops every remembered search term.
+pub fn clear_recent_searches(mut s: Settings) {
+    s.recent_searches.clear()
+}
+
+/// Removes one remembered search term, if present.
+pub fn Settings.with_recent_removed(mut s: Settings, q: str) {
+    let term = q.trim()
+    let out: Vec<str> = []
+    for e in s.recent_searches {
+        if e != term && e != q { out.push(e.clone()) }
+    }
+    s.recent_searches = out
 }
 
 /// Font families offered in Settings.

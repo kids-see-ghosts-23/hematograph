@@ -39,6 +39,26 @@ pub struct Torrent {
     pub files: Vec<File> = []
 }
 
+/// A finished torrent folder found on disk by the engine's catalog scan.
+@derive(Eq, std.Json)
+pub struct CatalogEntry {
+    pub info_hash: str = ""
+    pub name: str = ""
+    pub dir: str = ""
+    pub main_file_path: str = ""
+    pub content_kind: str = ""
+    pub format_label: str = ""
+    pub file_count: u64 = 0
+    pub total_bytes: u64 = 0
+    pub downloaded_bytes: u64 = 0
+    pub completed: bool = false
+}
+
+@derive(std.Json) priv struct CatalogReply {
+    library: str = ""
+    entries: Vec<CatalogEntry> = []
+}
+
 @derive(std.Json) priv struct Torrents { torrents: Vec<Torrent> = [] }
 @derive(std.Json) priv struct NewTorrent { source: str, stream_mode: bool, wait_ms: u64 }
 
@@ -64,7 +84,7 @@ priv fn Engine.add_mode(e: Engine, source: hematograph.core.Source, wait_ms: u64
 
 /// The same for a magnet link, or for the whole path of a torrent file.
 pub fn Engine.add_link(e: Engine, link: str, wait_ms: u64) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
-    e.add_link_mode(link, wait_ms, true)
+    e.add_link_mode(link, wait_ms, true)?
 }
 
 priv fn Engine.add_link_mode(e: Engine, link: str, wait_ms: u64, stream_mode: bool) -> Torrent needs { Sockets, std.sys.Net } fails { Trouble } {
@@ -98,6 +118,12 @@ pub fn Engine.torrent(e: Engine, hash: str) -> Torrent needs { Sockets, std.sys.
 pub fn Engine.torrents(e: Engine) -> Vec<Torrent> needs { Sockets, std.sys.Net } fails { Trouble } {
     let all: Torrents = decoded(e.ask("GET", "/api/v1/torrents", "")?)?
     all.torrents
+}
+
+/// The download folder and finished torrent folders already on disk.
+pub fn Engine.catalog(e: Engine) -> (str, Vec<CatalogEntry>) needs { Sockets, std.sys.Net } fails { Trouble } {
+    let reply: CatalogReply = decoded(e.ask("GET", "/api/v1/catalog", "")?)?
+    (reply.library, reply.entries)
 }
 
 /// Stops fetching it. What was fetched stays, to go on with later.

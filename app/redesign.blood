@@ -1,0 +1,1161 @@
+namespace hematograph
+
+// Projection Room: the redesigned Hematograph interface.
+// Self-contained draw layer over the existing State/Msg/Job model.
+
+@derive(Copy)
+struct RdPalette {
+    bg: ui.Color
+    surface: ui.Color
+    raised: ui.Color
+    hover: ui.Color
+    border: ui.Color
+    border_strong: ui.Color
+    text: ui.Color
+    muted: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    accent_ink: ui.Color
+    shadow: ui.Color
+}
+
+@derive(Copy)
+struct RdSkin {
+    p: RdPalette
+    root: ui.StyleId
+    sidebar: ui.StyleId
+    topbar: ui.StyleId
+    hero: ui.StyleId
+    hero_plain: ui.StyleId
+    card: ui.StyleId
+    card_plain: ui.StyleId
+    poster: ui.StyleId
+    ghost: ui.StyleId
+    ghost_line: ui.StyleId
+    ghost_row: ui.StyleId
+    nav: ui.StyleId
+    nav_on: ui.StyleId
+    button: ui.StyleId
+    primary: ui.StyleId
+    ghost_btn: ui.StyleId
+    danger_btn: ui.StyleId
+    brand: ui.StyleId
+    brand_ink: ui.StyleId
+    field: ui.StyleId
+    heading: ui.StyleId
+    title_hero: ui.StyleId
+    title_big: ui.StyleId
+    section: ui.StyleId
+    sub: ui.StyleId
+    sub_center: ui.StyleId
+    name: ui.StyleId
+    meta: ui.StyleId
+    eyebrow: ui.StyleId
+    accent_text: ui.StyleId
+    faint_text: ui.StyleId
+    side_label: ui.StyleId
+    group: ui.StyleId
+    group_row: ui.StyleId
+    banner: ui.StyleId
+    banner_error: ui.StyleId
+    chip: ui.StyleId
+    chip_on: ui.StyleId
+    ep: ui.StyleId
+    ep_on: ui.StyleId
+    src_row: ui.StyleId
+    src_best: ui.StyleId
+    badge: ui.StyleId
+    badge_muted: ui.StyleId
+    bar: ui.StyleId
+    rule: ui.StyleId
+    progress_track: ui.StyleId
+    progress_fill: ui.StyleId
+    modal_backdrop: ui.StyleId
+    modal_card: ui.StyleId
+}
+
+fn rd_color(x: u32) -> ui.Color { ui.Color.from_rgb(x, 1.0) }
+
+fn rd_sans_face(face: u8) -> u8 {
+    if face == ui.FACE_BOLD || face == ui.FACE_SEMIBOLD { ui.FACE_USER + 2u8 }
+    else if face == ui.FACE_MEDIUM { ui.FACE_USER + 1u8 }
+    else { ui.FACE_USER }
+}
+fn rd_mono_face(face: u8) -> u8 {
+    if face == ui.FACE_BOLD || face == ui.FACE_SEMIBOLD { ui.FACE_USER + 5u8 }
+    else if face == ui.FACE_MEDIUM { ui.FACE_USER + 4u8 }
+    else { ui.FACE_USER + 3u8 }
+}
+fn rd_font(n: f32, face: u8, sc: f32) -> ui.Font { ui.Font.sized(n * sc, rd_sans_face(face)) }
+fn rd_mono(n: f32, face: u8, sc: f32) -> ui.Font { ui.Font.sized(n * sc, rd_mono_face(face)) }
+
+fn rd_palette(s: State) -> RdPalette {
+    if s.settings.look is .System {
+        let c = s.sys
+        let border = rd_color(c.border)
+        let text = rd_color(c.text)
+        RdPalette {
+            bg: rd_color(c.bg)
+            surface: rd_color(c.surface)
+            raised: rd_color(c.raised)
+            hover: rd_color(c.hover)
+            border
+            border_strong: ui.Color.over_srgb(border, text, 0.18)
+            text
+            muted: rd_color(c.muted)
+            faint: rd_color(c.faint)
+            accent: rd_color(c.accent)
+            accent_ink: rd_color(c.accent_ink)
+            shadow: rd_color(c.bg)
+        }
+    } else if s.settings.look is .Paper {
+        RdPalette {
+            bg: rd_color(0xF3EFE6)
+            surface: rd_color(0xFFFDF8)
+            raised: rd_color(0xEDE7DB)
+            hover: rd_color(0xE2DBCB)
+            border: rd_color(0xD9D0BF)
+            border_strong: rd_color(0xC6BBA6)
+            text: rd_color(0x1B1A18)
+            muted: rd_color(0x67635A)
+            faint: rd_color(0x979186)
+            accent: rd_color(0xB4532A)
+            accent_ink: rd_color(0xFFFDF8)
+            shadow: rd_color(0x1A1D23)
+        }
+    } else {
+        RdPalette {
+            bg: rd_color(0x0B0C0F)
+            surface: rd_color(0x121419)
+            raised: rd_color(0x191C23)
+            hover: rd_color(0x232833)
+            border: rd_color(0x22262F)
+            border_strong: rd_color(0x313743)
+            text: rd_color(0xF5F2EB)
+            muted: rd_color(0xA6A9AE)
+            faint: rd_color(0x70747C)
+            accent: rd_color(0xE8B04B)
+            accent_ink: rd_color(0x1A1407)
+            shadow: rd_color(0x000000)
+        }
+    }
+}
+
+fn rd_make_skin(mut v: ui.View<Msg>, p: RdPalette, sc: f32) -> RdSkin {
+    let root = v.style(ui.Style { bg: .Some(p.bg), color: .Some(p.text), font: rd_font(13.0, ui.FACE_REGULAR, sc) })
+    let sidebar = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets.xy(14.0, 18.0)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.6))
+    })
+    let topbar = v.style(ui.Style {
+        bg: .Some(p.bg)
+        pad: ui.Insets.xy(26.0, 13.0)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.6))
+    })
+    let hero = v.style(ui.Style {
+        bg: .Some(p.surface)
+        gradient: .Some(ui.Gradient { from: p.raised, to: p.surface, vertical: false })
+        border_w: 1.0
+        border: .Some(p.border_strong.with_alpha(0.55))
+        radius: 20.0
+        shadow_blur: 22.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.22
+        clip_children: true
+    })
+    let hero_plain = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 20.0
+        pad: ui.Insets.all(22.0)
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.85))
+        hover_border: .Some(p.accent.with_alpha(0.65))
+        radius: 14.0
+        pad: ui.Insets.all(10.0)
+    })
+    let card_plain = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.85))
+        radius: 14.0
+        pad: ui.Insets.all(10.0)
+    })
+    let poster = v.style(ui.Style { bg: .Some(p.raised), radius: 10.0, clip_children: true })
+    let ghost = v.style(ui.Style { bg: .Some(p.raised), radius: 10.0 })
+    let ghost_line = v.style(ui.Style { bg: .Some(p.hover), radius: 4.0 })
+    let ghost_row = v.style(ui.Style { bg: .Some(p.surface), radius: 12.0, border_w: 1.0, border: .Some(p.border) })
+    let nav_base = ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .None
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        font: rd_font(13.0, ui.FACE_MEDIUM, sc)
+        text_align: .Some(ui.TextAlign.Left)
+        animate: true
+    }
+    let nav = v.style(nav_base)
+    let nav_on = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.14))
+        hover_bg: .Some(p.accent.with_alpha(0.20))
+        pressed_bg: .Some(p.accent.with_alpha(0.24))
+        border: .Some(p.accent.with_alpha(0.42))
+        color: .Some(p.accent)
+        hover_color: .Some(p.accent)
+        pressed_color: .Some(p.accent)
+        ..nav_base
+    })
+    let button = v.style(ui.Style {
+        bg: .Some(p.raised)
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.accent)
+        border_w: 1.0
+        border: .Some(p.border_strong.with_alpha(0.6))
+        hover_border: .Some(p.accent.with_alpha(0.5))
+        color: .Some(p.text)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.accent_ink)
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 8.0)
+        font: rd_font(12.5, ui.FACE_MEDIUM, sc)
+        animate: true
+    })
+    let primary = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.text, 0.14))
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.bg, 0.16))
+        border_w: 1.0
+        border: .Some(p.accent)
+        color: .Some(p.accent_ink)
+        hover_color: .Some(p.accent_ink)
+        pressed_color: .Some(p.accent_ink)
+        radius: 10.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        font: rd_font(12.5, ui.FACE_SEMIBOLD, sc)
+        animate: true
+    })
+    let ghost_btn = v.style(ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .None
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        font: rd_font(12.5, ui.FACE_MEDIUM, sc)
+        animate: true
+    })
+    let danger_btn = v.style(ui.Style {
+        bg: .None
+        hover_bg: .Some(ui.Color.from_rgb(0xD9534F, 0.14))
+        pressed_bg: .Some(ui.Color.from_rgb(0xD9534F, 0.22))
+        border_w: 1.0
+        border: .Some(ui.Color.from_rgb(0xD9534F, 0.30))
+        color: .Some(ui.Color.from_rgb(0xE4756F, 1.0))
+        hover_color: .Some(ui.Color.from_rgb(0xF08C86, 1.0))
+        pressed_color: .Some(ui.Color.from_rgb(0xF08C86, 1.0))
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        font: rd_font(12.0, ui.FACE_MEDIUM, sc)
+        animate: true
+    })
+    let brand = v.style(ui.Style {
+        bg: .None
+        hover_bg: .None
+        pressed_bg: .None
+        color: .Some(p.text)
+        hover_color: .Some(p.accent)
+        pressed_color: .Some(p.accent)
+        radius: 8.0
+        pad: ui.Insets.xy(2.0, 2.0)
+        font: rd_font(15.0, ui.FACE_BOLD, sc)
+        animate: true
+    })
+    let brand_ink = v.style(ui.Style { color: .Some(p.accent_ink), font: rd_font(15.0, ui.FACE_BOLD, sc) })
+    let field = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border_strong.with_alpha(0.55))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 9.0)
+        color: .Some(p.text)
+        font: rd_font(13.0, ui.FACE_REGULAR, sc)
+    })
+    let heading = v.style(ui.Style { color: .Some(p.text), font: rd_font(30.0, ui.FACE_BOLD, sc) })
+    let title_hero = v.style(ui.Style { color: .Some(p.text), font: rd_font(30.0, ui.FACE_BOLD, sc) })
+    let title_big = v.style(ui.Style { color: .Some(p.text), font: rd_font(26.0, ui.FACE_BOLD, sc) })
+    let section = v.style(ui.Style { color: .Some(p.text), font: rd_font(14.5, ui.FACE_SEMIBOLD, sc) })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: rd_font(13.0, ui.FACE_REGULAR, sc) })
+    let sub_center = v.style(ui.Style { color: .Some(p.muted), font: rd_font(13.0, ui.FACE_REGULAR, sc), text_align: .Some(ui.TextAlign.Center) })
+    let name = v.style(ui.Style { color: .Some(p.text), font: rd_font(13.0, ui.FACE_MEDIUM, sc) })
+    let meta = v.style(ui.Style { color: .Some(p.muted), font: rd_mono(10.5, ui.FACE_REGULAR, sc) })
+    let eyebrow = v.style(ui.Style { color: .Some(p.accent), font: rd_mono(10.0, ui.FACE_BOLD, sc) })
+    let accent_text = v.style(ui.Style { color: .Some(p.accent), font: rd_mono(10.5, ui.FACE_BOLD, sc) })
+    let faint_text = v.style(ui.Style { color: .Some(p.faint), font: rd_font(12.0, ui.FACE_REGULAR, sc) })
+    let side_label = v.style(ui.Style { color: .Some(p.faint), font: rd_mono(10.0, ui.FACE_BOLD, sc) })
+    let group = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.85))
+        radius: 16.0
+        pad: ui.Insets.all(18.0)
+    })
+    let group_row = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.85))
+        hover_border: .Some(p.accent.with_alpha(0.4))
+        radius: 12.0
+        pad: ui.Insets.xy(14.0, 11.0)
+    })
+    let banner = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.12))
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.42))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 10.0)
+        color: .Some(p.text)
+        font: rd_font(12.5, ui.FACE_MEDIUM, sc)
+    })
+    let banner_error = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xD9534F, 0.12))
+        border_w: 1.0
+        border: .Some(ui.Color.from_rgb(0xD9534F, 0.45))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 10.0)
+        color: .Some(p.text)
+        font: rd_font(12.5, ui.FACE_MEDIUM, sc)
+    })
+    let chip_base = ui.Style {
+        bg: .Some(p.raised)
+        hover_bg: .Some(p.hover)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.9))
+        color: .Some(p.muted)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        font: rd_font(11.5, ui.FACE_MEDIUM, sc)
+        animate: true
+    }
+    let chip = v.style(chip_base)
+    let chip_on = v.style(ui.Style {
+        bg: .Some(p.accent)
+        hover_bg: .Some(ui.Color.over_srgb(p.accent, p.text, 0.12))
+        pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.bg, 0.12))
+        border: .Some(p.accent)
+        color: .Some(p.accent_ink)
+        hover_color: .Some(p.accent_ink)
+        pressed_color: .Some(p.accent_ink)
+        ..chip_base
+    })
+    let ep_base = ui.Style {
+        bg: .None
+        hover_bg: .Some(p.raised)
+        pressed_bg: .Some(p.hover)
+        border_w: 1.0
+        border: .None
+        color: .Some(p.text)
+        hover_color: .Some(p.text)
+        pressed_color: .Some(p.text)
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 9.0)
+        font: rd_font(12.5, ui.FACE_REGULAR, sc)
+        text_align: .Some(ui.TextAlign.Left)
+        animate: true
+    }
+    let ep = v.style(ep_base)
+    let ep_on = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.12))
+        border: .Some(p.accent.with_alpha(0.5))
+        color: .Some(p.text)
+        ..ep_base
+    })
+    let src_row = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.85))
+        hover_border: .Some(p.accent.with_alpha(0.4))
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 12.0)
+    })
+    let src_best = v.style(ui.Style {
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.55))
+        radius: 12.0
+        pad: ui.Insets.xy(16.0, 12.0)
+    })
+    let badge = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.14))
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.35))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        color: .Some(p.accent)
+        font: rd_mono(9.5, ui.FACE_BOLD, sc)
+    })
+    let badge_muted = v.style(ui.Style {
+        bg: .Some(p.raised)
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.9))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        color: .Some(p.muted)
+        font: rd_mono(9.5, ui.FACE_MEDIUM, sc)
+    })
+    let bar = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
+    let rule = v.style(ui.Style { bg: .Some(p.border.with_alpha(0.8)), radius: 1.0 })
+    let progress_track = v.style(ui.Style { bg: .Some(p.raised), radius: 2.0 })
+    let progress_fill = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
+    let modal_backdrop = v.style(ui.Style {
+        bg: .Some(p.shadow.with_alpha(0.72))
+        overlay: true
+    })
+    let modal_card = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border_strong.with_alpha(0.7))
+        radius: 18.0
+        pad: ui.Insets.all(24.0)
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.35
+    })
+    RdSkin {
+        p, root, sidebar, topbar, hero, hero_plain, card, card_plain, poster, ghost,
+        ghost_line, ghost_row, nav, nav_on, button, primary, ghost_btn, danger_btn, brand,
+        brand_ink, field, heading, title_hero, title_big, section, sub, sub_center, name, meta, eyebrow,
+        accent_text, faint_text, side_label, group, group_row, banner, banner_error, chip,
+        chip_on, ep, ep_on, src_row, src_best, badge, badge_muted, bar, rule, progress_track,
+        progress_fill, modal_backdrop, modal_card,
+    }
+}
+
+fn rd_poster(s: State, id: str) -> Option<ui.ImageId> {
+    for p in s.posters { if p.key == id && !p.id.is_none() { return .Some(p.id) } }
+    .None
+}
+
+fn rd_metrics(w: f32, sidebar_hidden: bool) -> (u64, f32, f32, f32) {
+    let pad = if w < 980.0 { 20.0 } else { 30.0 }
+    let side = if sidebar_hidden { 0.0 } else { 220.0 }
+    let content = std.num.max(w - side - pad * 2.0, 300.0)
+    let gap = 16.0
+    let min_w = 150.0
+    let fit = (content + gap) / (min_w + gap)
+    let cols = std.num.max(std.num.min(fit.to_u64(), 6u64), 2u64)
+    let card_w = (content - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let poster_h = (card_w - 20.0) * 1.5
+    (cols, card_w, poster_h, content)
+}
+
+fn rd_look_words(l: hematograph.core.Look) -> str {
+    match l { .System => "System", .Night => "Night", .Paper => "Paper" }
+}
+
+fn rd_confirm_prompt(key: str) -> str {
+    if key == "history" { "Clear watch history and progress? Saved titles stay." }
+    else if key == "saved" { "Remove every saved title from your library?" }
+    else if key == "reset" { "Reset every setting to its default value?" }
+    else if key.starts_with("remove:") { "Remove this download and delete its files?" }
+    else { "Are you sure?" }
+}
+
+fn rd_download_frac(t: hematograph.engine.Torrent) -> f32 {
+    std.num.clamp(t.progress_pct / 100.0, 0.0, 1.0).to_f32()
+}
+
+fn rd_section_head(mut v: ui.View<Msg>, skin: RdSkin, key: str, title: str, note: str) {
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 }, style: skin.bar })
+        v.text("label", title, skin.section)
+        v.space()
+        if !note.is_empty() { v.text("note", note, skin.meta) }
+    }
+}
+
+fn rd_page_head(mut v: ui.View<Msg>, skin: RdSkin, eyebrow: str, title: str, sub: str, busy: str) {
+    v.row("head", ui.Box { align: .End, gap: 16.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            v.text("eyebrow", eyebrow, skin.eyebrow)
+            v.text("title", title, skin.heading)
+            if !sub.is_empty() { v.text_box("sub", sub, .Fill, .Hug, skin.sub) }
+        }
+        if !busy.is_empty() { v.text("busy", busy, skin.accent_text) }
+    }
+}
+
+fn rd_poster_frame(mut v: ui.View<Msg>, key: str, w: f32, h: f32, img: ui.ImageId, skin: RdSkin) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: skin.poster }) { mut v =>
+        v.image("img", ui.Size { w, h }, img)
+    }
+}
+
+fn rd_card(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, col: u64, skin: RdSkin, card_w: f32, poster_h: f32) {
+    let poster_w = card_w - 20.0
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 120.0 }, gap: 8.0, style: skin.card }) { mut v =>
+        v.on_click(Msg.Open(t.id.clone()))
+        if rd_poster(s, t.id) is .Some(img) {
+            rd_poster_frame(mut v, "poster-frame", poster_w, poster_h, img, skin)
+        } else {
+            v.col("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.faint_text)
+            }
+        }
+        v.text_box("name", t.name, .Fill, .Fixed { pt: 68.0 }, skin.name)
+        v.text_box("meta", t.byline(), .Fill, .Fixed { pt: 16.0 }, skin.meta)
+    }
+}
+
+fn rd_ghost_card(mut v: ui.View<Msg>, col: u64, skin: RdSkin, card_w: f32, poster_h: f32) {
+    let poster_w = card_w - 20.0
+    v.col_ix(col, ui.Box { w: .Fixed { pt: card_w }, h: .Fixed { pt: poster_h + 120.0 }, gap: 8.0, style: skin.card_plain }) { mut v =>
+        v.rect("poster-ghost", ui.Box { w: .Fixed { pt: poster_w }, h: .Fixed { pt: poster_h }, style: skin.ghost })
+        v.rect("line-a", ui.Box { w: .Fixed { pt: poster_w * 0.82 }, h: .Fixed { pt: 13.0 }, style: skin.ghost_line })
+        v.rect("line-b", ui.Box { w: .Fixed { pt: poster_w * 0.52 }, h: .Fixed { pt: 11.0 }, style: skin.ghost_line })
+    }
+}
+
+fn rd_title_grid(mut v: ui.View<Msg>, titles: Vec<hematograph.core.Title>, s: State, skin: RdSkin, cols: u64, card_w: f32, poster_h: f32) {
+    let gap = 16.0
+    let row_h = poster_h + 120.0
+    let count = titles.len()
+    let rows = (count + cols - 1u64) / cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..cols {
+                let ix = r * cols + c
+                if ix < count { rd_card(mut v, titles[ix], s, c, skin, card_w, poster_h) }
+            }
+        }
+    }
+}
+
+fn rd_ghost_grid(mut v: ui.View<Msg>, rows: u64, skin: RdSkin, cols: u64, card_w: f32, poster_h: f32) {
+    let gap = 16.0
+    let row_h = poster_h + 120.0
+    for r in 0..rows {
+        v.row_ix(1000 + r, ui.Box { h: .Fixed { pt: row_h }, gap }) { mut v =>
+            for c in 0..cols { rd_ghost_card(mut v, c, skin, card_w, poster_h) }
+        }
+    }
+}
+
+fn rd_empty(mut v: ui.View<Msg>, skin: RdSkin, key: str, message: str, hint: str) {
+    v.col(key, ui.Box { h: .Hug, gap: 8.0, style: skin.group, align: .Center, pad: ui.Insets.xy(24.0, 28.0) }) { mut v =>
+        v.text("message", message, skin.section)
+        if !hint.is_empty() { v.text_box("hint", hint, .Fill, .Hug, skin.sub_center) }
+    }
+}
+
+fn rd_hero(mut v: ui.View<Msg>, t: hematograph.core.Title, s: State, skin: RdSkin, compact: bool) {
+    let title_style = if compact { skin.title_big } else { skin.title_hero }
+    let title_h = if compact { 112.0 } else { 92.0 }
+    v.col("hero", ui.Box { h: .Fixed { pt: 300.0 }, style: skin.hero }) { mut v =>
+        v.row("hero-row", ui.Box { h: .Fill, gap: 26.0, align: .Center, pad: ui.Insets.xy(28.0, 24.0) }) { mut v =>
+            v.col("copy", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                v.row("kicker", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: skin.bar })
+                    v.text("label", "FEATURED THIS WEEK", skin.eyebrow)
+                }
+                v.text_box("title", t.name, .Fill, .Fixed { pt: title_h }, title_style)
+                let byline = t.byline()
+                if !byline.is_empty() { v.text("byline", byline, skin.meta) }
+                let genres: Vec<str> = []
+                let gend = std.num.min(t.genres.len(), 3u64)
+                for i in 0..gend { genres.push(t.genres[i].clone()) }
+                if !genres.is_empty() { v.text("genres", std.text.join(genres, "  ·  "), skin.faint_text) }
+                v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.button_styled("open", "Explore title", skin.primary, Msg.Open(t.id.clone()))
+                    if t.kind is .Series { v.text("kind", "SERIES", skin.badge_muted) } else { v.text("kind", "FILM", skin.badge_muted) }
+                }
+            }
+            if rd_poster(s, t.id) is .Some(img) {
+                rd_poster_frame(mut v, "hero-poster", 156.0, 234.0, img, skin)
+            } else {
+                v.col("hero-ghost", ui.Box { w: .Fixed { pt: 156.0 }, h: .Fixed { pt: 234.0 }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                    v.text("glyph", "H", skin.title_big)
+                }
+            }
+        }
+    }
+}
+
+fn rd_continue_card(mut v: ui.View<Msg>, g: hematograph.core.Going, s: State, col: u64, skin: RdSkin, w: f32) {
+    let t = g.title.clone()
+    let wt = g.watch.clone()
+    let frac = if wt.finished { 1.0 } else if wt.duration > 0.0 { std.num.min(std.num.max(wt.position / wt.duration, 0.0), 1.0) } else { 0.0 }
+    let pct = (frac * 100.0).to_u64()
+    let resume = if wt.finished {
+        if wt.label.is_empty() { "Watched" } else { "${wt.label} · Watched" }
+    } else if wt.duration > 0.0 {
+        if wt.label.is_empty() { "Resume · ${pct}%" } else { "${wt.label} · ${pct}%" }
+    } else if !wt.label.is_empty() { wt.label.clone() } else { "Resume" }
+    let main_w = w - 20.0 - 56.0 - 12.0 - 78.0
+    let bar_w = std.num.max(main_w, 60.0)
+    v.row_ix(col, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 108.0 }, gap: 12.0, align: .Center, style: skin.card }) { mut v =>
+        if rd_poster(s, t.id) is .Some(img) {
+            rd_poster_frame(mut v, "thumb", 56.0, 84.0, img, skin)
+        } else {
+            v.col("thumb-ghost", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 84.0 }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.faint_text)
+            }
+        }
+        v.on_click(Msg.Open(t.id.clone()))
+        v.col("main", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            v.text_box("name", t.name, .Fill, .Fixed { pt: 38.0 }, skin.name)
+            v.col("track", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 4.0 }, style: skin.progress_track }) { mut v =>
+                if frac > 0.0 {
+                    let fill_w = std.num.min(std.num.max(bar_w * frac.to_f32(), 5.0), bar_w)
+                    v.rect("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 4.0 }, style: skin.progress_fill })
+                }
+            }
+            v.text_box("resume", resume, .Fill, .Fixed { pt: 16.0 }, skin.meta)
+        }
+        v.on_click(Msg.Open(t.id.clone()))
+        v.button_styled("remove", "Remove", skin.chip, Msg.RemoveContinue(t.id.clone()))
+    }
+}
+
+fn rd_continue_list(mut v: ui.View<Msg>, items: Vec<hematograph.core.Going>, s: State, skin: RdSkin, cols: u64, content_w: f32) {
+    let count = items.len()
+    if count == 0u64 { return }
+    let wide_cols = if cols >= 4u64 { 2u64 } else { 1u64 }
+    let gap = 16.0
+    let cw = (content_w - gap * (wide_cols - 1u64).to_f32()) / wide_cols.to_f32()
+    let rows = (count + wide_cols - 1u64) / wide_cols
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: .Fixed { pt: 108.0 }, gap }) { mut v =>
+            for c in 0..wide_cols {
+                let ix = r * wide_cols + c
+                if ix < count { rd_continue_card(mut v, items[ix], s, c, skin, cw) }
+            }
+        }
+    }
+}
+
+fn rd_home_page(s: State, mut v: ui.View<Msg>, skin: RdSkin, cols: u64, card_w: f32, poster_h: f32, content_w: f32) {
+    v.col("page-home", ui.Box { gap: 22.0 }) { mut v =>
+        if s.home.is_empty() && s.recommended.is_empty() {
+            if s.home_loading {
+                v.col("hero-skeleton", ui.Box { h: .Fixed { pt: 300.0 }, style: skin.hero_plain }) { mut v =>
+                    v.rect("line-a", ui.Box { w: .Fixed { pt: 260.0 }, h: .Fixed { pt: 18.0 }, style: skin.ghost_line })
+                    v.rect("line-b", ui.Box { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 12.0 }, style: skin.ghost_line })
+                }
+                rd_ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
+            } else {
+                rd_empty(mut v, skin, "home-empty", "NO TITLES LOADED", "Check your connection and try again.")
+                v.button_styled("retry", "Try again", skin.primary, Msg.RetryHome)
+            }
+        } else {
+            if !s.home.is_empty() {
+                rd_hero(mut v, s.home[0].clone(), s, skin, content_w < 720.0)
+            }
+            let cont = s.library.continue_watching()
+            if !cont.is_empty() {
+                let shown: Vec<hematograph.core.Going> = []
+                let end = std.num.min(cont.len(), 6u64)
+                for i in 0..end { shown.push(cont[i].clone()) }
+                rd_section_head(mut v, skin, "cw-head", "Continue watching", "${cont.len()} IN PROGRESS")
+                rd_continue_list(mut v, shown, s, skin, cols, content_w)
+            }
+            if !s.recommended.is_empty() {
+                let recs: Vec<hematograph.core.Title> = []
+                let rend = std.num.min(s.recommended.len(), cols * 2u64)
+                for i in 0..rend { recs.push(s.recommended[i].clone()) }
+                let tastes = s.library.taste_titles()
+                let rec_note = if tastes.is_empty() { "FROM YOUR WATCH HISTORY" } else { "BECAUSE YOU WATCHED ${tastes[0].name}" }
+                rd_section_head(mut v, skin, "rec-head", "Recommended for you", rec_note)
+                rd_title_grid(mut v, recs, s, skin, cols, card_w, poster_h)
+            } else if s.rec_loading {
+                rd_section_head(mut v, skin, "rec-head", "Recommended for you", "FINDING MATCHES")
+                rd_ghost_grid(mut v, 1u64, skin, cols, card_w, poster_h)
+            }
+            if !s.home.is_empty() {
+                let shown: Vec<hematograph.core.Title> = []
+                let end = std.num.min(s.home.len(), 24u64)
+                for i in 0..end { shown.push(s.home[i].clone()) }
+                let note = if s.home.len() > 24u64 { "TOP 24 · ${s.home.len()} AVAILABLE" } else { "${s.home.len()} TITLES" }
+                rd_section_head(mut v, skin, "trending-head", "Trending now", note)
+                rd_title_grid(mut v, shown, s, skin, cols, card_w, poster_h)
+            }
+        }
+    }
+}
+
+fn rd_search_page(s: State, mut v: ui.View<Msg>, skin: RdSkin, cols: u64, card_w: f32, poster_h: f32) {
+    v.col("page-search", ui.Box { gap: 20.0 }) { mut v =>
+        let q = s.query.trim()
+        let is_person = !s.person.is_empty()
+        let sub = if is_person { "Films and series featuring “${s.person}”." } else if q.is_empty() { "Find a film or series." } else { "Results for “${q}”." }
+        let busy = if s.search_loading { "SEARCHING" } else { "" }
+        rd_page_head(mut v, skin, if is_person { "PEOPLE" } else { "CATALOG" }, if is_person { "People" } else { "Search" }, sub, busy)
+        if is_person && !s.search_loading {
+            v.row("person-bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.text("note", "Verified against cast and directors in the catalog.", skin.meta)
+                v.space()
+                v.button_styled("person-clear", "Back to search", skin.chip, Msg.ClearSearch)
+            }
+        }
+        if s.search_loading {
+            rd_ghost_grid(mut v, 2u64, skin, cols, card_w, poster_h)
+        } else if s.results.is_empty() {
+            if is_person {
+                rd_empty(mut v, skin, "person-empty", "NO TITLES FEATURING THIS PERSON", "Cinemeta only indexes titles, so try a title search as well.")
+            } else if s.query.trim().is_empty() {
+                rd_empty(mut v, skin, "search-idle", "SEARCH FOR A TITLE", "Type a name above and press Enter.")
+            } else {
+                rd_empty(mut v, skin, "search-empty", "NO TITLES FOUND", "Try a shorter name or a different spelling.")
+            }
+        } else {
+            let movies_n = 0u64
+            let series_n = 0u64
+            for t in s.results {
+                if t.kind is .Movie { movies_n += 1 } else if t.kind is .Series { series_n += 1 }
+            }
+            let shown: Vec<hematograph.core.Title> = []
+            for t in s.results {
+                let keep = if s.filter == 1u8 { t.kind is .Movie } else if s.filter == 2u8 { t.kind is .Series } else { true }
+                if keep && shown.len() < 36u64 { shown.push(t.clone()) }
+            }
+            v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("f-all", "All  ${s.results.len()}", if s.filter == 0u8 { skin.chip_on } else { skin.chip }, Msg.Filter(0u8))
+                v.button_styled("f-movie", "Films  ${movies_n}", if s.filter == 1u8 { skin.chip_on } else { skin.chip }, Msg.Filter(1u8))
+                v.button_styled("f-series", "Series  ${series_n}", if s.filter == 2u8 { skin.chip_on } else { skin.chip }, Msg.Filter(2u8))
+            }
+            rd_section_head(mut v, skin, "results-head", "Results", "${shown.len()} TITLES")
+            if shown.is_empty() {
+                rd_empty(mut v, skin, "filter-empty", "NO TITLES IN THIS FILTER", "Pick another filter to see more results.")
+            } else {
+                rd_title_grid(mut v, shown, s, skin, cols, card_w, poster_h)
+            }
+        }
+    }
+}
+
+fn rd_library_page(s: State, mut v: ui.View<Msg>, skin: RdSkin, cols: u64, card_w: f32, poster_h: f32, content_w: f32) {
+    v.col("page-library", ui.Box { gap: 22.0 }) { mut v =>
+        rd_page_head(mut v, skin, "YOUR COLLECTION", "Library", "Saved titles, progress and history.", "")
+        let cont = s.library.continue_watching()
+        if !cont.is_empty() {
+            v.col("cw", ui.Box { gap: 12.0 }) { mut v =>
+                rd_section_head(mut v, skin, "cw-head", "Continue watching", "${cont.len()} TITLES")
+                rd_continue_list(mut v, cont, s, skin, cols, content_w)
+            }
+        }
+        let saved = s.library.saved_titles()
+        v.col("saved-sec", ui.Box { gap: 12.0 }) { mut v =>
+            rd_section_head(mut v, skin, "saved-head", "Saved titles", "${saved.len()} TITLES")
+            if saved.is_empty() {
+                rd_empty(mut v, skin, "saved-empty", "NOTHING SAVED YET", "Open a title and press Save to keep it here.")
+            } else {
+                rd_title_grid(mut v, saved, s, skin, cols, card_w, poster_h)
+            }
+        }
+        let hist = s.library.history()
+        if !hist.is_empty() {
+            v.col("hist-sec", ui.Box { gap: 10.0 }) { mut v =>
+                rd_section_head(mut v, skin, "hist-head", "History", "${hist.len()} ENTRIES")
+                let end = std.num.min(hist.len(), 16u64)
+                for i in 0..end {
+                    v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: skin.group_row }) { mut v =>
+                        v.on_click(Msg.Open(hist[i].title.id.clone()))
+                        v.text_box("name", hist[i].title.name, .Fill, .Hug, skin.name)
+                        let stamp = if hist[i].watch.label.is_empty() { "Watched" } else { hist[i].watch.label.clone() }
+                        v.text("label", stamp, skin.meta)
+                        v.button_styled("forget", "Remove", skin.chip, Msg.RemoveWatch { id: hist[i].title.id.clone(), video: hist[i].watch.video.clone() })
+                        v.text("arrow", ">", skin.accent_text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rd_setting_row(mut v: ui.View<Msg>, skin: RdSkin, key: str, label: str, desc: str, action: str, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 16.0 }) { mut v =>
+        v.col("copy", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            v.text("label", label, skin.name)
+            v.text_box("desc", desc, .Fill, .Hug, skin.sub)
+        }
+        v.button_styled("action", action, skin.button, move msg)
+    }
+}
+
+fn rd_settings_page(s: State, mut v: ui.View<Msg>, skin: RdSkin) {
+    let q = match s.settings.quality { .SD => hematograph.core.Quality.HD, .HD => hematograph.core.Quality.FullHD, .FullHD => hematograph.core.Quality.UltraHD, .UltraHD => hematograph.core.Quality.SD, .Unknown => hematograph.core.Quality.FullHD }
+    let volume_word = "${(s.settings.volume * 100.0).to_u64()}%"
+    let download_path = if s.settings.download_dir.is_empty() { "Default engine folder" } else { s.settings.download_dir.clone() }
+    v.col("page-settings", ui.Box { gap: 22.0, max_w: 900.0 }) { mut v =>
+        rd_page_head(mut v, skin, "PREFERENCES", "Settings", "Appearance, playback, recommendations and local data.", "")
+        v.col("appearance-sec", ui.Box { gap: 10.0 }) { mut v =>
+            rd_section_head(mut v, skin, "appearance-head", "Appearance", "THEME AND LAYOUT")
+            v.col("appearance-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                rd_setting_row(mut v, skin, "look-row", "Theme", "Follow the desktop theme, or force Night or Paper.", rd_look_words(s.settings.look), Msg.ToggleLook)
+                rd_setting_row(mut v, skin, "font-row", "Font", "Interface font family (metadata labels stay monospaced).", hematograph.core.font_words(s.settings.font.clone()), Msg.CycleFont)
+                rd_setting_row(mut v, skin, "font-size-row", "Font size", "Base interface text size, from 11 to 18 pt.", "${s.settings.font_size} pt", Msg.CycleFontSize)
+                rd_setting_row(mut v, skin, "sidebar-row", "Sidebar", "Show or hide the navigation sidebar.", if s.settings.sidebar_hidden { "Hidden" } else { "Visible" }, Msg.ToggleSidebar)
+            }
+        }
+        v.col("playback-sec", ui.Box { gap: 10.0 }) { mut v =>
+            rd_section_head(mut v, skin, "playback-head", "Playback", "STREAMING AND PLAYER DEFAULTS")
+            v.col("playback-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                rd_setting_row(mut v, skin, "quality-row", "Quality", "Preferred print quality; best seeded match wins.", s.settings.quality.words(), Msg.SetQuality(q))
+                rd_setting_row(mut v, skin, "speech-row", "Audio language", "Preferred spoken language when ranking torrents.", hematograph.core.language_words(s.settings.speech), Msg.CycleSpeech)
+                rd_setting_row(mut v, skin, "subs-row", "Subtitles", "Preferred subtitle language (cycles through off and every language).", if s.settings.subtitles.is_empty() { "Off" } else { hematograph.core.language_words(s.settings.subtitles) }, Msg.ToggleSubtitles)
+                rd_setting_row(mut v, skin, "player-row", "Media player", "External player used for films and episodes.", hematograph.core.player_words(s.settings.player), Msg.CyclePlayer)
+                rd_setting_row(mut v, skin, "autoplay-row", "Autoplay next", "Start the next episode after the current one.", if s.settings.autoplay_next { "On" } else { "Off" }, Msg.ToggleAutoplay)
+                rd_setting_row(mut v, skin, "skip-row", "Skip intros", "Offer to skip intros and recaps when known.", if s.settings.skip_intros { "On" } else { "Off" }, Msg.ToggleSkipIntros)
+                rd_setting_row(mut v, skin, "volume-row", "Volume", "Default player volume.", volume_word, Msg.CycleVolume)
+                rd_setting_row(mut v, skin, "notify-row", "Notifications", "Show brief notices for completed actions.", if s.settings.notifications { "On" } else { "Off" }, Msg.ToggleNotifications)
+            }
+        }
+        v.col("data-sec", ui.Box { gap: 10.0 }) { mut v =>
+            rd_section_head(mut v, skin, "data-head", "Data and storage", download_path)
+            v.col("data-group", ui.Box { gap: 14.0, style: skin.group }) { mut v =>
+                rd_setting_row(mut v, skin, "disc-row", "Download budget", "Disk budget for torrent downloads.", "${s.settings.disc_gb} GB", Msg.CycleDisc)
+                rd_setting_row(mut v, skin, "clear-row", "Watch history", "Clear progress and history. Saved titles stay.", "Clear history", Msg.AskConfirm("history"))
+                rd_setting_row(mut v, skin, "clear-saved-row", "Saved titles", "Remove every title from your saved list.", "Clear saved", Msg.AskConfirm("saved"))
+                rd_setting_row(mut v, skin, "reset-row", "Reset settings", "Restore every preference to its default value.", "Reset", Msg.AskConfirm("reset"))
+            }
+        }
+    }
+}
+
+fn rd_downloads_page(s: State, mut v: ui.View<Msg>, skin: RdSkin) {
+    v.col("page-downloads", ui.Box { gap: 20.0 }) { mut v =>
+        let busy = if s.downloads_loading { "REFRESHING" } else { "" }
+        rd_page_head(mut v, skin, "LOCAL ENGINE", "Downloads", "Torrents fetched by the local engine, saved in ~/.cache/hematograph/films.", busy)
+        v.row("dl-actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.button_styled("dl-refresh", "Refresh", skin.button, Msg.RefreshDownloads)
+            v.space()
+            v.text("dl-hint", "Files: ~/.cache/hematograph/films", skin.meta)
+        }
+        if !s.downloads_error.is_empty() {
+            v.col("dl-error", ui.Box { gap: 12.0, style: skin.group, align: .Center }) { mut v =>
+                v.text("msg", s.downloads_error, skin.section)
+                v.button_styled("dl-retry", "Try again", skin.primary, Msg.RefreshDownloads)
+            }
+        }
+        if s.downloads.is_empty() {
+            if s.downloads_loading {
+                v.col("dl-loading", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..3u64 { v.rect("dl-ghost-${i}", ui.Box { h: .Fixed { pt: 72.0 }, style: skin.ghost_row }) }
+                }
+            } else if s.downloads_error.is_empty() {
+                rd_empty(mut v, skin, "dl-empty", "NO DOWNLOADS YET", "Open a title and press Download on a torrent print. Completed files can be played or opened here.")
+            }
+        } else {
+            for i in 0..s.downloads.len() {
+                let t = s.downloads[i].clone()
+                let frac = rd_download_frac(t.clone())
+                let pct = (frac * 100.0).to_u64()
+                let paused = t.state == "paused"
+                let err = match t.error { .Some(e) => e.clone(), .None => "" }
+                let status = if !err.is_empty() { "Failed · ${err}" }
+                    else if t.finished { "Complete" }
+                    else if paused { "Paused · ${pct}%" }
+                    else if t.state == "resolving" || t.state == "checking" || t.state == "fetching_metadata" { "Preparing · ${pct}%" }
+                    else if t.download_bps == 0u64 { "Waiting for peers · ${pct}%" }
+                    else { "Downloading · ${pct}%" }
+                let parts: Vec<str> = []
+                parts.push(status)
+                if t.total_bytes > 0u64 { parts.push("${hematograph.core.size_words(t.downloaded_bytes)} / ${hematograph.core.size_words(t.total_bytes)}") }
+                if t.download_bps > 0u64 { parts.push("${hematograph.core.size_words(t.download_bps)}/s") }
+                if t.peers.live > 0u32 { parts.push("${t.peers.live} peers") }
+                let meta = std.text.join(parts, "  ·  ")
+                let folder = match t.output_folder { .Some(f) => f.clone(), .None => "" }
+                v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: skin.src_row }) { mut v =>
+                    v.col("copy", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        v.text_box("name", if t.name.is_empty() { t.info_hash.clone() } else { t.name.clone() }, .Fill, .Hug, skin.name)
+                        v.text_box("meta", meta, .Fill, .Hug, skin.meta)
+                        v.col("track", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 4.0 }, style: skin.progress_track }) { mut v =>
+                            if frac > 0.0 {
+                                v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(220.0 * frac, 5.0) }, h: .Fixed { pt: 4.0 }, style: skin.progress_fill })
+                            }
+                        }
+                        if !folder.is_empty() { v.text_box("path", folder, .Fill, .Hug, skin.faint_text) }
+                    }
+                    v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        if t.finished {
+                            v.button_styled("play", "Play", skin.primary, Msg.PlayDownload { hash: t.info_hash.clone() })
+                            v.button_styled("open", "Open folder", skin.button, Msg.OpenDownload { hash: t.info_hash.clone() })
+                        } else {
+                            v.button_styled("toggle", if paused { "Resume" } else { "Pause" }, skin.button, Msg.DownloadAction { hash: t.info_hash.clone(), action: if paused { 1u8 } else { 0u8 } })
+                        }
+                        v.button_styled("remove", "Remove", skin.danger_btn, Msg.AskConfirm("remove:${t.info_hash}"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rd_ghost_source_rows(mut v: ui.View<Msg>, skin: RdSkin) {
+    v.col("src-loading", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..3u64 {
+            v.rect("src-ghost-${i}", ui.Box { h: .Fixed { pt: 70.0 }, style: skin.ghost_row })
+        }
+    }
+}
+
+fn rd_person_chips(mut v: ui.View<Msg>, skin: RdSkin, key: str, label: str, names: Vec<str>) {
+    if names.is_empty() { return }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        v.text("label", label, skin.eyebrow)
+        let rows = (names.len() + 1u64) / 2u64
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for c in 0..2u64 {
+                    let ix = r * 2u64 + c
+                    if ix < names.len() {
+                        v.button_styled("person-${ix}", names[ix], skin.chip, Msg.SearchPerson(names[ix].clone()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rd_source_page(s: State, mut v: ui.View<Msg>, skin: RdSkin) {
+    v.col("page-sources", ui.Box { gap: 20.0 }) { mut v =>
+        let .Some(t) = s.selected.clone() else { return }
+        let ready = if t.kind is .Series { match s.selected_episode { .Some(_) => true, .None => false } } else { true }
+        let resume_video = if s.selected_episode is .Some(e) { e.id.clone() } else { t.id.clone() }
+        let resume_at = s.library.resume_position(t.id.clone(), resume_video)
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.button_styled("back", "Back", skin.ghost_btn, Msg.Back)
+            if resume_at >= 60.0 {
+                let total = resume_at.to_i64()
+                let mins = total / 60
+                let secs = total % 60
+                let sec_word = if secs < 10 { "0${secs}" } else { "${secs}" }
+                v.text("resume-note", "Resume from ${mins}:${sec_word}", skin.meta)
+            }
+            v.space()
+            let saved = s.library.is_saved(t.id)
+            v.button_styled("save", if saved { "Saved" } else { "Save" }, if saved { skin.chip_on } else { skin.button }, Msg.Save)
+            if ready && !s.sources.is_empty() {
+                v.button_styled("play-best", "Play best", skin.primary, Msg.PlaySource(0u64))
+            }
+        }
+        v.col("hero", ui.Box { gap: 16.0, style: skin.hero_plain }) { mut v =>
+            v.row("hero-row", ui.Box { gap: 22.0, align: .Start }) { mut v =>
+                if rd_poster(s, t.id) is .Some(img) {
+                    rd_poster_frame(mut v, "poster-frame", 140.0, 210.0, img, skin)
+                } else {
+                    v.col("poster-ghost", ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 210.0 }, style: skin.ghost, align: .Center, justify: .Center }) { mut v =>
+                        v.text("glyph", if t.kind is .Series { "S" } else { "F" }, skin.title_big)
+                    }
+                }
+                v.col("info", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.row("kind-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("kind", if t.kind is .Series { "SERIES" } else { "FILM" }, skin.eyebrow)
+                        if t.rating > 0u32 { v.text("rating", "RATED ${t.rating_words()}", skin.badge) }
+                    }
+                    v.text_box("title", t.name, .Fill, .Fixed { pt: 74.0 }, skin.title_big)
+                    let byline = t.byline()
+                    if !byline.is_empty() { v.text("byline", byline, skin.meta) }
+                    if s.detail is .Some(d) {
+                        if !d.runtime.is_empty() { v.text("runtime", d.runtime, skin.faint_text) }
+                        if !d.synopsis.is_empty() { v.text_box("synopsis", d.synopsis, .Fill, .Fixed { pt: 64.0 }, skin.sub) }
+                    } else if s.detail_loading {
+                        v.rect("synopsis-ghost", ui.Box { h: .Fixed { pt: 48.0 }, style: skin.ghost_line })
+                    }
+                }
+            }
+            if s.detail is .Some(d) {
+                let directors: Vec<str> = []
+                let dend = std.num.min(d.directors.len(), 6u64)
+                for i in 0..dend { directors.push(d.directors[i].clone()) }
+                rd_person_chips(mut v, skin, "directors", "DIRECTORS · CLICK TO SEARCH", directors)
+                let cast: Vec<str> = []
+                let cend = std.num.min(d.cast.len(), 8u64)
+                for i in 0..cend { cast.push(d.cast[i].clone()) }
+                rd_person_chips(mut v, skin, "cast", "CAST · CLICK TO SEARCH", cast)
+            }
+        }
+        if t.kind is .Series {
+            if s.detail is .Some(d) {
+                v.col("episodes-block", ui.Box { gap: 12.0 }) { mut v =>
+                    v.row("seasons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("season-label", "SEASONS", skin.eyebrow)
+                        for n in d.seasons() {
+                            v.button_styled("s${n}", "${n}", if n == s.season { skin.chip_on } else { skin.chip }, Msg.Season(n))
+                        }
+                    }
+                    v.col("episodes", ui.Box { gap: 4.0, style: skin.group, pad: ui.Insets.all(10.0) }) { mut v =>
+                        let rows = d.season_rows(s.season)
+                        if rows.is_empty() { v.text("eps-empty", "No episodes in this season.", skin.sub) }
+                        for row in rows {
+                            let e = d.episodes[row]
+                            let on = if s.selected_episode is .Some(sel) { sel.id == e.id } else { false }
+                            v.button_box("ep-${e.id}", "${e.tag()}    ${e.name}", .Fill, .Hug, if on { skin.ep_on } else { skin.ep }, Msg.OpenEpisode(e.id.clone()))
+                        }
+                    }
+                }
+            } else if s.detail_loading {
+                v.col("episodes-loading", ui.Box { style: skin.group }) { mut v =>
+                    v.text("loading-eps", "Loading episodes...", skin.sub)
+                }
+            } else {
+                v.col("episodes-failed", ui.Box { style: skin.group }) { mut v =>
+                    v.text("no-eps", "Could not load episodes.", skin.sub)
+                }
+            }
+        }
+        if t.kind is .Series && !ready && s.detail is .Some(_) {
+            v.col("pick-hint", ui.Box { style: skin.group }) { mut v =>
+                v.text("hint", "Select an episode to find playable prints.", skin.sub)
+            }
+        }
+        if ready {
+            let note = if s.sources_loading { "FINDING SOURCES" } else { "${s.sources.len()} PRINTS · ${s.settings.quality.words()} · ${hematograph.core.language_words(s.settings.speech)} · BEST FIRST" }
+            rd_section_head(mut v, skin, "sources-head", "Playable prints", note)
+            if s.sources_loading && s.sources.is_empty() {
+                rd_ghost_source_rows(mut v, skin)
+            } else if s.sources.is_empty() {
+                rd_empty(mut v, skin, "src-empty-wrap", "NO PLAYABLE PRINTS FOUND", "Try another episode or check your connection.")
+            } else {
+                v.col("src-list", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..s.sources.len() {
+                        let src = s.sources[i]
+                        v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: if i == 0 { skin.src_best } else { skin.src_row } }) { mut v =>
+                            v.col("kind", ui.Box { w: .Fixed { pt: 104.0 }, gap: 5.0 }) { mut v =>
+                                if i == 0 { v.text("best", "BEST PRINT", skin.badge) } else { v.text("type", if src.is_torrent() { "TORRENT" } else { "DIRECT" }, skin.eyebrow) }
+                                match src.seeders { .Some(n) => v.text("seeds", "${n} seeds", skin.meta), .None => v.text("seeds", "Ready to stream", skin.meta) }
+                            }
+                            v.col("copy", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                                v.text_box("name", src.name, .Fill, .Hug, skin.name)
+                                let parts: Vec<str> = []
+                                let summary = src.summary()
+                                if !summary.is_empty() { parts.push(summary) }
+                                if src.bytes > 0u64 { parts.push(hematograph.core.size_words(src.bytes)) }
+                                let line = std.text.join(parts, "  ·  ")
+                                if !line.is_empty() { v.text_box("meta", line, .Fill, .Hug, skin.meta) }
+                            }
+                            v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                if src.is_torrent() { v.button_styled("download", "Download", skin.button, Msg.DownloadSource(i)) }
+                                v.button_styled("play", "Play", if i == 0 { skin.primary } else { skin.button }, Msg.PlaySource(i))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rd_modal(mut v: ui.View<Msg>, s: State, skin: RdSkin) {
+    if s.confirm.is_empty() { return }
+    v.col("modal", ui.Box { w: .Fill, h: .Fill, style: skin.modal_backdrop, align: .Center, justify: .Center }) { mut v =>
+        v.col("modal-card", ui.Box { w: .Fixed { pt: 420.0 }, h: .Hug, gap: 16.0, style: skin.modal_card }) { mut v =>
+            v.text("eyebrow", "CONFIRM", skin.eyebrow)
+            v.text_box("prompt", rd_confirm_prompt(s.confirm.clone()), .Fill, .Fixed { pt: 44.0 }, skin.name)
+            v.row("actions", ui.Box { gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                v.button_styled("cancel", "Cancel", skin.button, Msg.CancelConfirm)
+                v.button_styled("ok", "Confirm", skin.primary, Msg.Confirm)
+            }
+        }
+    }
+}
+
+pub fn rd_draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods {}, Msg.FocusSearch)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
+    let p = rd_palette(s)
+    let sc = hematograph.core.font_scale(s.settings.font_size)
+    let skin = rd_make_skin(mut v, p, sc)
+    let vp = v.vp()
+    let (cols, card_w, poster_h, content_w) = rd_metrics(vp.w, s.settings.sidebar_hidden)
+    let nav_section = if s.section == "SOURCES" { s.return_section.clone() } else { s.section.clone() }
+    let home_on = nav_section == "HOME" || nav_section == "SEARCH"
+    let search_id = ui.Id.root().child("root").child("shell").child("top").child("search")
+    let page_pad = if vp.w < 980.0 { 20.0 } else { 30.0 }
+    v.stack("root", ui.Box { h: .Fill, style: skin.root }) { mut v =>
+        v.col("shell", ui.Box { h: .Fill, style: skin.root }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed { pt: 66.0 * sc }, gap: 12.0, align: .Center, style: skin.topbar }) { mut v =>
+                if s.settings.sidebar_hidden {
+                    v.button_styled("menu", "Menu", skin.ghost_btn, Msg.ToggleSidebar)
+                    v.button_styled("brand-mini", "Hematograph", skin.brand, Msg.Home)
+                }
+                v.field("search", "Search films, series or people", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 * sc }, style: skin.field, font: .Some(rd_font(13.0, ui.FACE_REGULAR, sc)) }, { move q => Msg.Search(q) })
+                if !s.query.is_empty() { v.button_styled("clear", "Clear", skin.ghost_btn, Msg.ClearSearch) }
+                v.button_styled("go", "Search", skin.primary, Msg.Submit)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Submit)
+            }
+            if !s.notice.is_empty() && (s.settings.notifications || s.notice_error) {
+                v.row("notice-wrap", ui.Box { h: .Hug, pad: ui.Insets.xy(page_pad, 8.0) }) { mut v =>
+                    v.row("notice", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: if s.notice_error { skin.banner_error } else { skin.banner } }) { mut v =>
+                        v.text_box("text", s.notice, .Fill, .Hug, skin.name)
+                        v.button_styled("dismiss", "Dismiss", skin.ghost_btn, Msg.DismissNotice)
+                    }
+                }
+            }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                if !s.settings.sidebar_hidden {
+                    v.col("side", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fill, gap: 6.0, style: skin.sidebar }) { mut v =>
+                        v.row("brand-row", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 36.0 * sc } }) { mut v =>
+                            v.rect("mark", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 24.0 * sc }, style: skin.bar })
+                            v.col("brand-copy", ui.Box { gap: 1.0 }) { mut v =>
+                                v.text("name", "Hematograph", skin.section)
+                                v.text("sub", "LOCAL CINEMA", skin.side_label)
+                            }
+                        }
+                        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: skin.rule })
+                        v.text("label", "BROWSE", skin.side_label)
+                        v.button_box("home", "Home", .Fill, .Fixed { pt: 36.0 * sc }, if home_on { skin.nav_on } else { skin.nav }, Msg.Home)
+                        v.button_box("library", "Library", .Fill, .Fixed { pt: 36.0 * sc }, if nav_section == "LIBRARY" { skin.nav_on } else { skin.nav }, Msg.Library)
+                        let dl_label = if s.downloads.is_empty() { "Downloads" } else { "Downloads  ${s.downloads.len()}" }
+                        v.button_box("downloads", dl_label, .Fill, .Fixed { pt: 36.0 * sc }, if nav_section == "DOWNLOADS" { skin.nav_on } else { skin.nav }, Msg.Downloads)
+                        v.button_box("settings", "Settings", .Fill, .Fixed { pt: 36.0 * sc }, if nav_section == "SETTINGS" { skin.nav_on } else { skin.nav }, Msg.Settings)
+                        v.space()
+                        v.button_styled("hide", "Hide sidebar", skin.ghost_btn, Msg.ToggleSidebar)
+                        v.row("foot-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: skin.bar })
+                            v.text("foot", "LOCAL CINEMA", skin.side_label)
+                        }
+                    }
+                }
+                v.scroll("content", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets.xy(page_pad, 24.0) }) { mut v =>
+                    if s.section == "SOURCES" { rd_source_page(s, mut v, skin) }
+                    else if s.section == "DOWNLOADS" { rd_downloads_page(s, mut v, skin) }
+                    else if s.section == "LIBRARY" { rd_library_page(s, mut v, skin, cols, card_w, poster_h, content_w) }
+                    else if s.section == "SETTINGS" { rd_settings_page(s, mut v, skin) }
+                    else if s.section == "SEARCH" { rd_search_page(s, mut v, skin, cols, card_w, poster_h) }
+                    else { rd_home_page(s, mut v, skin, cols, card_w, poster_h, content_w) }
+                }
+            }
+        }
+        rd_modal(mut v, s, skin)
+    }
+    let hov = v.hovered()
+    let cursor = if hov.is_none() { ui.PointerCursor.Default } else if hov == search_id { ui.PointerCursor.Text } else { ui.PointerCursor.Pointer }
+    if s.window_handle != 0u64 { let _ = ui.WindowHost.set_cursor(s.window_handle, cursor.raw()) }
+}

@@ -30,6 +30,8 @@ pub enum Msg {
     SearchPerson(str)
     CycleSpeech
     CyclePlayer
+    CycleFont
+    CycleFontSize
     ToggleSkipIntros
     CycleVolume
     ToggleNotifications
@@ -42,6 +44,8 @@ pub enum Msg {
     Downloads
     RefreshDownloads
     DownloadAction { hash: str, action: u8 }
+    PlayDownload { hash: str }
+    OpenDownload { hash: str }
     AskConfirm(str)
     Confirm
     CancelConfirm
@@ -58,6 +62,7 @@ enum Job {
     Person { name: str, gen: u64 }
     Downloads
     DownloadAction { hash: str, action: u8 }
+    OpenDownload { hash: str }
 }
 
 enum Event {
@@ -72,6 +77,7 @@ enum Event {
     DownloadDone { name: str, ok: bool, message: str }
     Person { items: Vec<hematograph.core.Title>, gen: u64 }
     Downloads { items: Vec<hematograph.engine.Torrent>, ok: bool, message: str }
+    Notice { text: str, error: bool }
 }
 
 struct PlayReq {
@@ -81,6 +87,7 @@ struct PlayReq {
     label: str
     position: f64
     download: bool = false
+    download_hash: str = ""
     player: str = "mpv"
     volume: f64 = 0.8
 }
@@ -137,6 +144,7 @@ pub struct State {
     notice: str = ""
     sys: SysColors = SysColors {}
     font_ready: bool = false
+    font_registered: str = ""
 
     home_loading: bool = false
     search_loading: bool = false
@@ -356,7 +364,31 @@ fn act_download(engine_home: str, hash: str, action: u8) -> Event needs { hemato
     }
 }
 
-fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs, std.sys.Threads, std.sys.Net, hematograph.engine.Sockets } {
+fn open_download_folder(engine_home: str, hash: str) -> Event needs { std.sys.Process, std.sys.Net, hematograph.engine.Sockets } {
+    let engine = hematograph.engine.Engine.at(engine_home)
+    if !engine.is_up() {
+        return Event.Notice { text: "Engine is not running.", error: true }
+    }
+    match (try engine.torrent(hash)).ok() {
+        .Some(t) => {
+            match t.output_folder {
+                .Some(folder) => {
+                    if folder.is_empty() {
+                        return Event.Notice { text: "Download folder is not known yet.", error: true }
+                    }
+                    let cmd = std.sys.command("xdg-open")
+                    cmd.args.push(folder.clone())
+                    let ok = match (try std.sys.Process.run(cmd)).ok() { .Some(_) => true, .None => false }
+                    Event.Notice { text: if ok { "Opened ${folder}" } else { "Could not open download folder." }, error: !ok }
+                }
+                .None => Event.Notice { text: "Download folder is not known yet.", error: true }
+            }
+        }
+        .None => Event.Notice { text: "Download was not found.", error: true }
+    }
+}
+
+fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str, str)) -> u64 needs { hematograph.web.Curl, std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Process, hematograph.engine.Sockets } {
     let (jobs, out, home_cache, engine_home) = arg
     loop {
         let next: Option<Job> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
@@ -397,6 +429,7 @@ fn metadata_worker(move arg: (std.sync.Channel<Job>, std.sync.Sink<Event>, str, 
             Job.Person { name, gen } => Event.Person { items: person_titles(name), gen }
             Job.Downloads => read_downloads(engine_home.clone())
             Job.DownloadAction { hash, action } => act_download(engine_home.clone(), hash, action)
+            Job.OpenDownload { hash } => open_download_folder(engine_home.clone(), hash)
         }
         let _ = std.sync.Sink.send(out, move event)
     }
@@ -444,6 +477,7 @@ fn launch_player(player: str, url: str, position: f64, volume: f64) -> bool need
         cmd.args.push("--volume=${vol.to_i64()}")
     } else if chosen == "vlc" {
         if position >= 60.0 { cmd.args.push("--start-time=${position.to_i64()}") }
+        cmd.args.push("--gain=${std.num.clamp(volume, 0.0, 1.0)}")
     } else if chosen == "celluloid" {
         if position >= 60.0 { cmd.args.push("--mpv-start=${position.to_i64()}") }
     } else if chosen == "haruna" {
@@ -482,6 +516,38 @@ fn run_download(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) 
 }
 
 fn run_playback(move job: PlayReq, out: std.sync.Sink<Event>, engine_home: str) needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, hematograph.engine.Sockets } {
+    if !job.download_hash.is_empty() {
+        let engine = hematograph.engine.Engine.at(engine_home)
+        if !engine.is_up() {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Engine is not running.", error: true })
+            return
+        }
+        let got = (try engine.torrent(job.download_hash.clone())).ok()
+        let .Some(t) = got else {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Download was not found.", error: true })
+            return
+        }
+        let .Some(folder) = t.output_folder else {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Download folder is not known yet.", error: true })
+            return
+        }
+        let rel = match t.film() {
+            .Some(f) => if !f.rel_path.is_empty() { f.rel_path.clone() } else { f.name.clone() }
+            .None => t.name.clone()
+        }
+        if folder.is_empty() || rel.is_empty() {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Downloaded file was not found.", error: true })
+            return
+        }
+        let path = "${folder}/${rel}"
+        let ok = launch_player(job.player.clone(), path.clone(), 0.0, job.volume)
+        if !ok {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Could not open ${hematograph.core.player_words(job.player.clone())}.", error: true })
+        } else {
+            let _ = std.sync.Sink.send(out, Event.Notice { text: "Playing ${path}", error: false })
+        }
+        return
+    }
     if job.download {
         run_download(move job, out, engine_home)
         return
@@ -642,8 +708,10 @@ fn clear_notice(mut s: State) {
 
 fn refresh_recommendations(mut s: State) {
     let seeds = s.library.taste_titles()
+    let saved = s.library.saved_titles()
+    let excluded = merge_titles(seeds, saved)
     let pool = merge_titles(s.home, s.rec_pool)
-    s.recommended = hematograph.core.recommend_titles(seeds, pool, 12u64)
+    s.recommended = hematograph.core.recommend_titles(excluded, pool, 12u64)
     ensure_posters(mut s, s.recommended.clone())
 }
 
@@ -731,11 +799,11 @@ fn luma(c: u32) -> u32 {
     let r = (c >> 16) & 255u32; let g = (c >> 8) & 255u32; let b = c & 255u32
     (r * 299u32 + g * 587u32 + b * 114u32) / 1000u32
 }
-fn omarchy_colors() -> Option<SysColors> needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let file = "${home}/.local/state/omarchy/current/theme/colors.toml"
+fn read_theme_text(file: str) -> Option<str> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded(file, 64 * 1024) catch { _ => return .None }
-    let text = std.text.from_utf8_lossy(bytes)
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+fn parse_theme_colors(text: str) -> Option<SysColors> {
     let mode_light = false; let mode_dark = false
     let bg = 0u32; let fg = 0u32; let accent = 0u32; let muted = 0u32
     let has_bg = false; let has_fg = false; let has_accent = false; let has_muted = false
@@ -773,6 +841,23 @@ fn omarchy_colors() -> Option<SysColors> needs { std.sys.Env, std.sys.Fs } {
     let acc = if has_accent { accent } else { 0xB4532Au32 }
     let ink = if luma(acc) > 155u32 { bg } else { 0xFFFFFFu32 }
     .Some(SysColors { ok: true, dark, bg, surface, raised, hover, border, text: fg, muted: mu, faint, accent: acc, accent_ink: ink })
+}
+fn omarchy_colors() -> Option<SysColors> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let direct = "${home}/.local/state/omarchy/current/theme/colors.toml"
+    if read_theme_text(direct) is .Some(text) {
+        if parse_theme_colors(text) is .Some(sc) { return .Some(sc) }
+    }
+    // State symlink can be missing mid-switch; fall back to the named theme in config.
+    let name_file = "${home}/.local/state/omarchy/current/theme.name"
+    let name = if read_theme_text(name_file) is .Some(raw) { std.text.trim(raw).clone() } else { "" }
+    if !name.is_empty() && !name.contains("/") {
+        let named = "${home}/.config/omarchy/themes/${name}/colors.toml"
+        if read_theme_text(named) is .Some(text) {
+            if parse_theme_colors(text) is .Some(sc) { return .Some(sc) }
+        }
+    }
+    .None
 }
 fn gsettings_is_dark() -> bool needs { std.sys.Process } {
     let c = std.sys.command("gsettings")
@@ -815,6 +900,32 @@ fn mono_face(face: u8) -> u8 {
     else { ui.FACE_USER }
 }
 fn font(n: f32, face: u8) -> ui.Font { ui.Font.sized(n, mono_face(face)) }
+
+/// Registers one app font slot, falling back to a family that is installed.
+fn register_ui_face(mut w: ui.Window, slot: u8, family: str, weight: u8) -> bool needs { ui.WindowHost } {
+    if w.font(slot, family.clone(), weight) { return true }
+    let fallbacks = ["Noto Sans", "Adwaita Sans", "Liberation Sans"]
+    for alt in fallbacks {
+        if alt == family { continue }
+        if w.font(slot, alt.clone(), weight) { return true }
+    }
+    false
+}
+
+/// Registers the six app faces from the selected family plus the mono status faces.
+fn register_ui_fonts(mut w: ui.Window, family: str) -> bool needs { ui.WindowHost } {
+    let a = register_ui_face(mut w, ui.FACE_USER, family.clone(), 0u8)
+    let b = register_ui_face(mut w, ui.FACE_USER + 1u8, family.clone(), 1u8)
+    let c = register_ui_face(mut w, ui.FACE_USER + 2u8, family.clone(), 3u8)
+    let mono = "JetBrainsMono Nerd Font"
+    let m0 = w.font(ui.FACE_USER + 3u8, mono, 0u8)
+    if !m0 { let _ = w.font(ui.FACE_USER + 3u8, "JetBrains Mono", 0u8) }
+    let m1 = w.font(ui.FACE_USER + 4u8, mono, 1u8)
+    if !m1 { let _ = w.font(ui.FACE_USER + 4u8, "JetBrains Mono", 1u8) }
+    let m2 = w.font(ui.FACE_USER + 5u8, mono, 3u8)
+    if !m2 { let _ = w.font(ui.FACE_USER + 5u8, "JetBrains Mono", 3u8) }
+    a && b && c
+}
 
 fn palette(s: State) -> Palette {
     if s.settings.look is .System {
@@ -1418,8 +1529,7 @@ fn settings_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
 }
 
 fn download_frac(t: hematograph.engine.Torrent) -> f32 {
-    let raw = if t.progress_pct > 1.0 { t.progress_pct / 100.0 } else { t.progress_pct }
-    std.num.clamp(raw, 0.0, 1.0).to_f32()
+    std.num.clamp(t.progress_pct / 100.0, 0.0, 1.0).to_f32()
 }
 
 fn downloads_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
@@ -1626,7 +1736,7 @@ fn source_page(s: State, mut v: ui.View<Msg>, skin: Skin) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+fn draw_old(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
     v.key(ui.KeyIn.Char { ch: 47u32 }, ui.Mods {}, Msg.FocusSearch)
     v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.ToggleSidebar)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
@@ -1723,10 +1833,12 @@ fn submit_search(mut s: State) needs { std.sys.Clock } {
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move msg {
         Msg.Search(q) => {
-            s.query = q
-            s.search_tick += 1
-            let tick = s.search_tick
-            cmds.after(std.time.millis(320), Msg.SubmitAt(tick))
+            if std.sys.Env.var("HG_VIEW") is .None {
+                s.query = q
+                s.search_tick += 1
+                let tick = s.search_tick
+                cmds.after(std.time.millis(320), Msg.SubmitAt(tick))
+            }
         }
         Msg.SubmitAt(tick) => {
             if tick == s.search_tick && !s.query.trim().is_empty() && s.query.trim() != s.last_search {
@@ -1777,7 +1889,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.pending += 1
         }
         Msg.RefreshDownloads => {
-            s.downloads_loading = true
+            if s.downloads.is_empty() { s.downloads_loading = true }
             s.jobs_out.push(Job.Downloads)
             s.pending += 1
         }
@@ -1786,10 +1898,18 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             s.jobs_out.push(Job.DownloadAction { hash, action })
             s.pending += 1
         }
+        Msg.PlayDownload { hash } => {
+            clear_notice(mut s)
+            s.plays_out.push(PlayReq { source: hematograph.core.Source { name: "", hash: hash.clone() }, title: hematograph.core.Title { id: "" }, video: "", label: "", position: 0.0, download_hash: hash, player: s.settings.player.clone(), volume: s.settings.volume })
+        }
+        Msg.OpenDownload { hash } => {
+            s.jobs_out.push(Job.OpenDownload { hash })
+            s.pending += 1
+        }
         Msg.AskConfirm(key) => { s.confirm = key }
         Msg.CancelConfirm => { s.confirm = "" }
         Msg.FocusSearch => {
-            let target = ui.Id.root().child("root").child("top").child("search")
+            let target = ui.Id.root().child("root").child("shell").child("top").child("search")
             cmds.focus(target)
         }
         Msg.Escape => {
@@ -1835,6 +1955,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             } else if key == "saved" {
                 s.library.clear_saved()
                 save_library(s.library.clone())
+                refresh_recommendations(mut s)
                 notify(mut s, "Saved titles cleared.", false)
             } else if key == "reset" {
                 s.settings = hematograph.core.Settings {}
@@ -1965,6 +2086,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
             let now = (std.time.wall_ns() / 1_000_000_000)
             let saved = s.library.toggle_saved(t, now)
             save_library(s.library.clone())
+            refresh_recommendations(mut s)
             notify(mut s, if saved { "Saved to your library." } else { "Removed from your library." }, false)
         }
         Msg.RemoveWatch { id, video } => {
@@ -1985,6 +2107,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         Msg.ToggleSubtitles => { s.settings.subtitles = hematograph.core.next_subtitle(s.settings.subtitles.clone()); save_settings(s.settings.clone()) }
         Msg.CycleSpeech => { s.settings.speech = hematograph.core.next_language(s.settings.speech.clone()); save_settings(s.settings.clone()) }
         Msg.CyclePlayer => { s.settings.player = hematograph.core.next_player(s.settings.player.clone()); save_settings(s.settings.clone()) }
+        Msg.CycleFont => { s.settings.font = hematograph.core.next_font(s.settings.font.clone()); save_settings(s.settings.clone()) }
+        Msg.CycleFontSize => { s.settings.font_size = hematograph.core.next_font_size(s.settings.font_size); save_settings(s.settings.clone()) }
         Msg.ToggleAutoplay => { s.settings.autoplay_next = !s.settings.autoplay_next; save_settings(s.settings.clone()) }
         Msg.ToggleSkipIntros => { s.settings.skip_intros = !s.settings.skip_intros; save_settings(s.settings.clone()) }
         Msg.ToggleNotifications => { s.settings.notifications = !s.settings.notifications; save_settings(s.settings.clone()) }
@@ -2005,9 +2129,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, 
         }
         Msg.ThemeTick => {
             if s.settings.look is .System {
-                if omarchy_colors() is .Some(sc) {
-                    if sc != s.sys { s.sys = sc }
-                }
+                let sc = system_colors()
+                if sc != s.sys { s.sys = sc }
             }
         }
         Msg.ClearHistory => { s.confirm = "history" }
@@ -2071,14 +2194,15 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
         Event.Downloads { items, ok, message } => {
             if s.pending > 0 { s.pending -= 1 }
             s.downloads_loading = false
+            let was_error = s.downloads_error.clone()
             if ok {
                 s.downloads = items
                 s.downloads_error = ""
             } else {
-                s.downloads = items
+                if !items.is_empty() { s.downloads = items }
                 s.downloads_error = message.clone()
             }
-            if !message.is_empty() { notify(mut s, message, !ok) }
+            if !message.is_empty() && (ok || message != was_error) { notify(mut s, message, !ok) }
             true
         }
         Event.Detail { detail, gen, title_id } => {
@@ -2155,9 +2279,7 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
             true
         }
         Event.PlaybackNotice { text } => {
-            s.notice = text
-            s.notice_error = false
-            s.notice_until_ms = 0u64
+            notify(mut s, text, false)
             true
         }
         Event.PlaybackDone { title, video, label, position, ok, message } => {
@@ -2199,6 +2321,21 @@ fn apply_event(mut s: State, move ev: Event) -> bool needs { std.sys.Env, std.sy
             s.download_busy = false
             let text = if message.is_empty() { if ok { "Download started: ${name}" } else { "Download failed: ${name}" } } else { message }
             notify(mut s, text, !ok)
+            if ok {
+                s.section = "DOWNLOADS"
+                s.selected = .None
+                s.sources = []
+                s.detail = .None
+                s.selected_episode = .None
+                s.confirm = ""
+                if s.downloads.is_empty() { s.downloads_loading = true }
+                s.jobs_out.push(Job.Downloads)
+                s.pending += 1
+            }
+            true
+        }
+        Event.Notice { text, error } => {
+            notify(mut s, text, error)
             true
         }
     }
@@ -2227,6 +2364,59 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     ensure_library_posters(mut state)
     refresh_recommendations(mut state)
     queue_recommend(mut state)
+    let view = std.sys.Env.var("HG_VIEW") ?? ""
+    let look_env = std.sys.Env.var("HG_LOOK") ?? ""
+    if look_env == "Paper" { state.settings.look = .Paper }
+    else if look_env == "Night" { state.settings.look = .Night }
+    if !view.is_empty() {
+        state.home_loading = false
+        state.jobs_out = []
+        state.pending = 0u64
+        if view == "search" {
+            state.section = "SEARCH"
+            state.query = "dune"
+            state.results = state.home.clone()
+        } else if view == "library" {
+            state.section = "LIBRARY"
+        } else if view == "settings" {
+            state.section = "SETTINGS"
+        } else if view == "downloads" {
+            state.section = "DOWNLOADS"
+            state.downloads_loading = false
+        } else if view == "modal" {
+            state.section = "SETTINGS"
+            state.confirm = "reset"
+        } else if view == "source" {
+            state.section = "SOURCES"
+            state.return_section = "HOME"
+            let t0 = if state.home.is_empty() { hematograph.core.Title { id: "tt0109830", name: "Forrest Gump", year: "1994", rating: 88, genres: ["Drama", "Romance"] } } else { state.home[0].clone() }
+            state.selected = .Some(t0.clone())
+            state.detail = .Some(hematograph.core.Detail { title: t0.clone(), synopsis: "A man with a low IQ has accomplished great things in his life and been present during significant historic events, in each case far more than he ever realized.", runtime: "2h 22m", cast: ["Tom Hanks", "Robin Wright", "Gary Sinise"], directors: ["Robert Zemeckis"] })
+            state.sources = [
+                hematograph.core.Source { name: "Forrest.Gump.1994.1080p.BluRay.x264.YIFY", from: "Torrentio", hash: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", seeders: .Some(1240), bytes: 2300000000u64, facts: hematograph.core.SourceFacts { quality: .FullHD } },
+                hematograph.core.Source { name: "Forrest.Gump.1994.1080p.BluRay.x265.HEVC", from: "Torrentio", hash: "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3", seeders: .Some(320), bytes: 1900000000u64, facts: hematograph.core.SourceFacts { quality: .FullHD } },
+                hematograph.core.Source { name: "Forrest.Gump.1994.720p.BrRip", from: "Torrentio", hash: "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4", seeders: .Some(95), bytes: 900000000u64, facts: hematograph.core.SourceFacts { quality: .HD } },
+            ]
+        } else if view == "series" {
+            state.section = "SOURCES"
+            state.return_section = "HOME"
+            let st = hematograph.core.Title { id: "tt0903747", kind: .Series, name: "Breaking Bad", year: "2008–2013", rating: 95, genres: ["Crime", "Drama", "Thriller"] }
+            state.selected = .Some(st.clone())
+            state.season = 1u32
+            state.selected_episode = .Some(hematograph.core.Episode { id: "tt0903747:1:1", season: 1u32, number: 1u32, name: "Pilot", aired: "2008-01-20", overview: "Walter White, a chemistry teacher, learns he has cancer." })
+            state.detail = .Some(hematograph.core.Detail { title: st.clone(), synopsis: "A high school chemistry teacher diagnosed with inoperable lung cancer turns to manufacturing and selling methamphetamine to secure his family's future.", runtime: "49m", cast: ["Bryan Cranston", "Aaron Paul", "Anna Gunn"], directors: ["Vince Gilligan"], episodes: [
+                hematograph.core.Episode { id: "tt0903747:1:1", season: 1u32, number: 1u32, name: "Pilot", aired: "2008-01-20" },
+                hematograph.core.Episode { id: "tt0903747:1:2", season: 1u32, number: 2u32, name: "Cat's in the Bag...", aired: "2008-01-27" },
+                hematograph.core.Episode { id: "tt0903747:1:3", season: 1u32, number: 3u32, name: "...And the Bag's in the River", aired: "2008-02-10" },
+                hematograph.core.Episode { id: "tt0903747:1:4", season: 1u32, number: 4u32, name: "Cancer Man", aired: "2008-02-17" },
+            ] })
+            state.sources = [
+                hematograph.core.Source { name: "Breaking.Bad.S01E01.1080p.BluRay.x264", from: "Torrentio", hash: "d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5", seeders: .Some(840), bytes: 1400000000u64, facts: hematograph.core.SourceFacts { quality: .FullHD } },
+                hematograph.core.Source { name: "Breaking.Bad.S01E01.720p.WEB-DL", from: "Torrentio", hash: "e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6", seeders: .Some(140), bytes: 700000000u64, facts: hematograph.core.SourceFacts { quality: .HD } },
+            ]
+        }
+        std.sys.Clock.sleep(std.time.millis(700))
+    }
 
     let jobs_ch = std.sync.Channel.unbounded<Job>()
     let jobs_tx = std.sync.Channel.sink(jobs_ch)
@@ -2493,11 +2683,14 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     let poster_rr: u64 = 0
     while r.next(mut state,
         { _s, mut sh =>
-            sh.window_with(Win.Main, "Hematograph", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1180.0, h: 760.0 }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: effective_theme(_s) })
+            let sz = std.sys.Env.var("HG_SIZE") ?? ""
+            let ww = if sz == "820" { 820.0 } else if sz == "1600" { 1600.0 } else { 1180.0 }
+            let wh = if sz == "820" { 560.0 } else if sz == "1600" { 1000.0 } else { 760.0 }
+            sh.window_with(Win.Main, "Hematograph", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: ww, h: wh }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: effective_theme(_s) })
             if _s.pending > 0u64 || _s.play_busy || _s.download_busy { sh.every("pump", std.time.millis(16), Msg.Pump) }
-            if _s.section == "DOWNLOADS" { sh.every("downloads_poll", std.time.millis(2000), Msg.RefreshDownloads) }
+            if _s.section == "DOWNLOADS" { sh.every("downloads_poll", std.time.millis(1000), Msg.RefreshDownloads) }
             if !_s.notice.is_empty() { sh.every("notice", std.time.millis(250), Msg.TickNotice) }
-            if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(1200), Msg.ThemeTick) }
+            if _s.settings.look is .System { sh.every("theme_tick", std.time.millis(2000), Msg.ThemeTick) }
         },
         { _id, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }
@@ -2540,14 +2733,10 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
 
         let uploaded = false
         r.with_window(Win.Main) { mut w =>
-            if !state.font_ready {
-                let family = "JetBrainsMono Nerd Font"
-                let regular = w.font(ui.FACE_USER, family, 0u8)
-                if !regular { let _ = w.font(ui.FACE_USER, "JetBrains Mono", 0u8) }
-                let medium = w.font(ui.FACE_USER + 1u8, family, 1u8)
-                if !medium { let _ = w.font(ui.FACE_USER + 1u8, "JetBrains Mono", 1u8) }
-                let bold = w.font(ui.FACE_USER + 2u8, family, 3u8)
-                if !bold { let _ = w.font(ui.FACE_USER + 2u8, "JetBrains Mono", 3u8) }
+            if !state.font_ready || state.font_registered != state.settings.font {
+                let family = hematograph.core.font_words(state.settings.font.clone())
+                let _ = register_ui_fonts(mut w, family.clone())
+                state.font_registered = family
                 state.font_ready = true
                 uploaded = true
             }
@@ -2590,4 +2779,8 @@ pub fn run() -> u8 needs { ui.WindowHost, hematograph.web.Curl, std.tasks.Tasks,
     std.sync.Sink.release(move events_tx)
     std.sync.Channel.release(move events_ch)
     0
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) needs { ui.WindowHost } {
+    rd_draw(s, mut v)
 }

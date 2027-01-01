@@ -18,6 +18,8 @@ pub struct Watch {
     pub ticked: bool = false
     /// Subtitle timing offset chosen for this video, in seconds.
     pub sub_delay: f64 = 0.0
+    /// Removed from Continue Watching but kept in watch history.
+    pub continue_hidden: bool = false
 }
 
 @derive(Eq, std.Json)
@@ -156,10 +158,10 @@ priv fn Library.sweep(mut l: Library) {
     l.entries.retain { e => e.saved || !e.watches.is_empty() }
 }
 
-/// Remove a title from Continue Watching and clear its saved progress.
+/// Remove a title from Continue Watching while keeping its watch history and saved state.
 pub fn Library.remove_from_continue(mut l: Library, id: str) {
     let .Some(i) = l.entry(id) else { return }
-    l.entries[i].watches = []
+    for w in mut l.entries[i].watches { w.continue_hidden = true }
     l.sweep()
 }
 
@@ -235,7 +237,7 @@ pub fn Library.watch(l: Library, id: str, video: str) -> Option<Watch> {
 /// Where to start playback: the saved position, or 0 when finished or only glanced at.
 pub fn Library.resume_position(l: Library, id: str, video: str) -> f64 {
     let .Some(w) = l.watch(id, video) else { return 0.0 }
-    if w.finished || w.position < GLANCE_SECONDS { 0.0 } else { w.position }
+    if w.continue_hidden || w.finished || w.position < GLANCE_SECONDS { 0.0 } else { w.position }
 }
 
 /// The most relevant watch in an entry: recent and real progress beats a glance or a manual tick.
@@ -252,11 +254,26 @@ pub fn Entry.latest(e: Entry) -> Option<Watch> {
     if best is .Some(b) { .Some(e.watches[b].clone()) } else { .None }
 }
 
+/// The most relevant watch not dismissed from Continue Watching.
+pub fn Entry.latest_active(e: Entry) -> Option<Watch> {
+    let weight: fn(Watch) -> i64 = { w => (if w.finished || w.position >= GLANCE_SECONDS { 2 } else { 0 }) + (if w.ticked { 0 } else { 1 }) }
+    let best: Option<u64> = .None
+    for i in 0..e.watches.len() {
+        if e.watches[i].continue_hidden { continue }
+        if best is .Some(b) {
+            let (x, y) = (weight(e.watches[b]), weight(e.watches[i]))
+            if x > y || x == y && e.watches[b].at >= e.watches[i].at { continue }
+        }
+        best = .Some(i)
+    }
+    if best is .Some(b) { .Some(e.watches[b].clone()) } else { .None }
+}
+
 /// Continue watching, latest first. A show appears once, with the last episode watched.
 pub fn Library.continue_watching(l: Library) -> Vec<Going> {
     let out: Vec<Going> = []
     for e in l.entries {
-        let .Some(w) = e.latest() else { continue }
+        let .Some(w) = e.latest_active() else { continue }
         if w.finished && !(e.title.kind is .Series) { continue }
         if !w.finished && w.position < GLANCE_SECONDS { continue }
         out.push(Going { title: e.title.clone(), watch: w })

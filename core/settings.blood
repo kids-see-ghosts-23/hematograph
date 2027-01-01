@@ -51,6 +51,42 @@ pub struct Settings {
     pub notifications: bool = true
     /// Collapse the navigation sidebar.
     pub sidebar_hidden: bool = false
+    /// Interface font family (one of `font_names`).
+    pub font: str = "Noto Sans"
+    /// Base interface font size in points (clamped to 10..=20).
+    pub font_size: u32 = 13
+}
+
+/// Font families offered in Settings.
+pub fn font_names() -> Vec<str> {
+    ["Noto Sans", "Adwaita Sans", "Montserrat", "Liberation Sans", "Liberation Serif", "iA Writer Quattro S", "JetBrains Mono"]
+}
+
+/// The next font family in the appearance cycle.
+pub fn next_font(name: str) -> str {
+    let all = font_names()
+    for i in 0..all.len() {
+        if all[i] == name {
+            return all[(i + 1u64) % all.len()].clone()
+        }
+    }
+    "Noto Sans"
+}
+
+/// The next interface font size; wraps from 18 back to 11 pt.
+pub fn next_font_size(size: u32) -> u32 {
+    if size < 11u32 { 11u32 } else if size < 18u32 { size + 1u32 } else { 11u32 }
+}
+
+/// Scale applied to every interface point size, relative to the 13 pt default.
+pub fn font_scale(size: u32) -> f32 {
+    let s = if size < 10u32 { 10u32 } else if size > 20u32 { 20u32 } else { size }
+    s.to_f64().to_f32() / 13.0
+}
+
+/// Human wording for the font family row.
+pub fn font_words(name: str) -> str {
+    if name.is_empty() { "Noto Sans" } else { name.clone() }
 }
 
 /// Languages offered for the spoken-language preference.

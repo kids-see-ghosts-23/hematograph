@@ -21,5 +21,7 @@ test "removing from continue watching clears progress but keeps saved entry" {
     assert l.continue_watching().len() == 1
     l.remove_from_continue("tt1")
     assert l.continue_watching().len() == 0
+    assert l.history().len() == 1
+    assert l.resume_position("tt1", "tt1") == 0.0
     assert l.is_saved("tt1")
 }

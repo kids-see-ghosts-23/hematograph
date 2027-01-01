@@ -1,0 +1,44 @@
+/// Settings cycles: subtitle language wraps through off, players and languages cycle.
+namespace hematograph.core
+
+test "subtitle choices cycle from off through languages and back to off" {
+    let first = next_subtitle("")
+    assert first == "eng"
+    let second = next_subtitle(first)
+    assert second == "fre"
+    let last = "swe"
+    assert next_subtitle(last) == ""
+}
+
+test "player choice cycles through every supported external player" {
+    let a = next_player("mpv")
+    assert a == "vlc"
+    let b = next_player(a)
+    assert b == "celluloid"
+    let c = next_player(b)
+    assert c == "haruna"
+    assert next_player(c) == "mpv"
+}
+
+test "language choice cycles and wraps" {
+    let fre = next_language("eng")
+    assert fre == "fre"
+    assert language_words(fre) == "French"
+    assert next_language("swe") == "eng"
+}
+
+test "font family choice cycles through every offered family" {
+    let a = next_font("Noto Sans")
+    assert a == "Adwaita Sans"
+    let b = next_font(a)
+    assert b == "Montserrat"
+    assert next_font("JetBrains Mono") == "Noto Sans"
+}
+
+test "font size cycles between 11 and 18 points" {
+    assert next_font_size(13) == 14
+    assert next_font_size(18) == 11
+    assert next_font_size(9) == 11
+    assert font_scale(13) == 1.0
+    assert font_scale(26) < 1.6
+}
